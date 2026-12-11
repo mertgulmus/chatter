@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -13,7 +13,7 @@ use std::{
 
 use chatter_filter::{Button, Decision, Input, Settings};
 use evdev::KeyCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
@@ -21,63 +21,17 @@ use signal_hook::{
 };
 
 use crate::{
-    device::{Device, Identity, Kind},
+    device::Device,
+    enrollment::Enrollment,
     ipc::{Request, Server, MAX_SETTINGS},
     probe::{boot_time, disconnected},
     relay::{PendingRelay, Relay, RelayOutcome},
-    settings::SettingsFile,
+    settings::{invalid, read_config, SettingsFile},
     systemd::{self, Watchdog},
 };
 
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_NODES: usize = 16;
 const MAX_RECENT: usize = 64;
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Enrollment {
-    devices: Vec<Selector>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selector {
-    identity: Identity,
-    kind: Kind,
-    name: Option<String>,
-}
-
-impl Enrollment {
-    fn load(path: &Path) -> io::Result<Self> {
-        let config: Self = toml::from_str(&read_config(path)?).map_err(invalid)?;
-        if config.devices.len() > MAX_NODES {
-            return Err(invalid("too many enrolled devices"));
-        }
-        for (index, selector) in config.devices.iter().enumerate() {
-            if selector.identity.phys.is_empty() {
-                return Err(invalid("device physical path must be nonempty"));
-            }
-            if config.devices[..index].iter().any(|other| {
-                selector.identity == other.identity
-                    && selector.kind == other.kind
-                    && (selector.name.is_none()
-                        || other.name.is_none()
-                        || selector.name == other.name)
-            }) {
-                return Err(invalid("overlapping device selectors"));
-            }
-        }
-        Ok(config)
-    }
-}
-
-impl Selector {
-    fn matches(&self, device: &Device) -> bool {
-        self.identity == device.identity
-            && Some(self.kind) == device.kind
-            && self.name.as_ref().is_none_or(|name| *name == device.name)
-    }
-}
 
 enum Node {
     Pending(Box<PendingRelay>),
@@ -92,6 +46,7 @@ struct State {
     filter: Settings,
     armed: bool,
     release_reason: &'static str,
+    awaiting_permissions: bool,
     next_discovery: Instant,
     diagnostics: Diagnostics,
 }
@@ -118,6 +73,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         filter,
         armed: false,
         release_reason: "startup",
+        awaiting_permissions: false,
         next_discovery: Instant::now(),
         diagnostics: Diagnostics::default(),
     };
@@ -158,6 +114,7 @@ impl State {
     fn release(&mut self, reason: &'static str) {
         self.armed = false;
         self.release_reason = reason;
+        self.awaiting_permissions = false;
         for node in &mut self.nodes {
             *node = None;
         }
@@ -166,6 +123,7 @@ impl State {
     fn discover(&mut self) -> io::Result<()> {
         self.next_discovery = Instant::now() + DISCOVERY_INTERVAL;
         let devices = Device::list()?;
+        self.awaiting_permissions = false;
         for (node, selector) in self.nodes.iter_mut().zip(&self.enrollment.devices) {
             if node.is_some() {
                 continue;
@@ -180,6 +138,10 @@ impl State {
                 match PendingRelay::new(device, selector.kind) {
                     Ok(pending) => *node = Some(Node::Pending(Box::new(pending))),
                     Err(error) if disconnected(&error) => {}
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        // Discovery can see a new node before udev has applied its ACL.
+                        self.awaiting_permissions = true;
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -236,6 +198,7 @@ impl State {
                 "filter_enabled": self.filter.enabled,
                 "release_reason": (!self.armed).then_some(self.release_reason),
                 "watchdog": supervised,
+                "awaiting_permissions": self.awaiting_permissions,
             })),
             Request::Settings => Ok(json!(self.settings_file.serialize()?)),
             Request::Apply { toml } => {
@@ -293,21 +256,6 @@ impl State {
         }
         Ok(())
     }
-}
-
-pub fn read_config(path: &Path) -> io::Result<String> {
-    let mut text = String::new();
-    File::open(path)?
-        .take((MAX_SETTINGS + 1) as u64)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_SETTINGS {
-        return Err(invalid("configuration file is too large"));
-    }
-    Ok(text)
-}
-
-fn invalid(message: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
 #[derive(Default, Serialize)]

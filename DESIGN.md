@@ -10,7 +10,10 @@ The packaged service runs as a dedicated `chatter` account. The installed
 udev rules grant that account access to uinput and explicitly enrolled physical
 nodes. Enrollment matches each interface by vendor, product, phys and uniq.
 Each interface is enrolled separately, including keyboard interfaces exposed
-by mice. The desktop account receives no new device grants. Devices under
+by mice. The udev helper applies a named ACL using the same selectors that the
+daemon uses. Access is read-only for enrolled evdev nodes and read-write for
+uinput. Unenrolling a node and reapplying the rules removes its ACL. The
+desktop account receives no new device grants. Devices under
 `/sys/devices/virtual` and the daemon's own uinput devices are excluded.
 This covers devices created with uinput. It does not distinguish an emulated
 USB device from hardware if the kernel presents it as physical USB input.

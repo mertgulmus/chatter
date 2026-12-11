@@ -1,0 +1,9 @@
+# Enroll each physical interface separately using the identity from chatter-daemon list.
+#
+# [[devices]]
+# kind = "keyboard"
+# [devices.identity]
+# vendor = 0x1234
+# product = 0x5678
+# phys = "usb-0000:01:00.0-1/input0"
+# uniq = ""

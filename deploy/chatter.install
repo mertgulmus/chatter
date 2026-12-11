@@ -1,0 +1,13 @@
+post_install() {
+    if [ -d /run/systemd/system ] && ! systemd-detect-virt --quiet --chroot; then
+        chatter-daemon device-access enable
+    fi
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ] && ! systemd-detect-virt --quiet --chroot; then
+        systemctl stop chatter.service
+        systemctl disable chatter.service
+        chatter-daemon device-access revoke-all
+    fi
+}

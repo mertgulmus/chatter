@@ -36,11 +36,7 @@ impl Device {
         for entry in fs::read_dir("/sys/class/input")? {
             let entry = entry?;
             let name = entry.file_name();
-            if !name.to_str().is_some_and(|name| {
-                name.strip_prefix("event").is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-                })
-            }) {
+            if !name.to_str().is_some_and(is_event_name) {
                 continue;
             }
 
@@ -54,6 +50,19 @@ impl Device {
         }
         devices.sort_by(|first, second| first.path.cmp(&second.path));
         Ok(devices)
+    }
+
+    pub fn read_event(name: &str) -> io::Result<Option<Self>> {
+        if !is_event_name(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected eventN",
+            ));
+        }
+        Self::read(
+            Path::new("/sys/class/input").join(name),
+            Path::new("/dev/input").join(name),
+        )
     }
 
     fn read(path: PathBuf, node: PathBuf) -> io::Result<Option<Self>> {
@@ -108,6 +117,12 @@ impl Device {
         }
         Ok(source)
     }
+}
+
+pub fn is_event_name(name: &str) -> bool {
+    name.strip_prefix("event").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 fn bit_set(mask: &str, code: u16) -> bool {

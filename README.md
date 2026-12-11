@@ -7,7 +7,8 @@ session agent design.
 
 ## Build and check
 
-The daemon links against `libsystemd` (provided by `systemd-libs` on Arch).
+The daemon links against `libsystemd` and `libacl` (provided by `systemd-libs`
+and `acl` on Arch).
 
 ```sh
 cargo build --workspace --locked
@@ -71,13 +72,11 @@ Tray, application bypass, and persistent diagnostics are pending.
 
 ## System daemon
 
-[deploy/chatter.service](deploy/chatter.service) defines the service account,
-watchdog, and runtime directories. Deployment requires a dedicated
-`chatter` account, the binary at `/usr/bin/chatter-daemon`, and write access
-for that account to `/dev/uinput` plus read access to each enrolled evdev
-node. Grant those permissions per interface. Keep the desktop user and the
-service account outside the broad `input` group. Account setup and udev
-enrollment rules are pending.
+Build the [Arch package](PKGBUILD) with `makepkg` from the repository root.
+Install the resulting package using `pacman -U`. The package provides the
+daemon, its systemd unit, the dedicated `chatter` account configuration,
+udev rules, and an empty enrollment file. The daemon starts released, and
+the default enrollment grants no access to physical input nodes.
 
 Create a root-managed `/etc/chatter/devices.toml` using the identity values
 printed by `chatter-daemon list`. Prefix the hexadecimal vendor and product
@@ -95,6 +94,21 @@ phys = "usb-0000:01:00.0-1/input0"
 uniq = ""
 ```
 
+After installing the package or changing enrollment, apply the rules and start
+the service. For an enrollment change, stop the running service before editing
+the file so it releases its existing device descriptors.
+
+```sh
+sudo modprobe uinput
+sudo udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput --settle
+sudo udevadm trigger --action=change --subsystem-match=input --sysname-match='event*' --settle
+sudo systemctl start chatter.service
+```
+
+The udev rules give the dedicated account read-write access to `/dev/uinput`
+and read-only access to the exact enrolled interfaces. Package removal stops
+the service and revokes its device ACLs. [Arch package lifecycle](https://man.archlinux.org/man/PKGBUILD.5.en.html) · [udev rules and triggers](https://www.freedesktop.org/software/systemd/man/latest/udevadm.html)
+
 From the active local desktop account, use the following commands.
 
 ```sh
@@ -111,5 +125,7 @@ chatter filtering independently. The daemon starts released, including after
 a restart. It releases all enrolled devices on the emergency chord from an
 enrolled keyboard, a seat change, suspend and resume, or a relay error that
 makes continued forwarding unsafe. While armed, it waits for an enrolled
-interface that disconnects and reconnects. Diagnostics include per-input
+interface that disconnects and reconnects. If a node appears before its udev
+permissions, `status` reports `awaiting_permissions` while the daemon retries.
+Diagnostics include per-input
 counts and the last 64 blocked events for the current seat session.

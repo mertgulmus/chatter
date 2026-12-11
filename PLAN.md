@@ -29,11 +29,13 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   - **Recovery**: a fixed release key combo the daemon always honors, plus a watchdog. Confirm the kernel releases the grab when the process exits, including on a crash, and that removing the `uinput` device releases any keys it held.
   - **Everyday behavior**: typing in other apps, held modifiers, repeat, hotplug, and suspend and resume.
 
-  The foreground probe is implemented for keyboard and relative mouse nodes.
-  CachyOS discovery, frame tests, and an isolated uinput create/remove test
-  passed. The [physical acceptance procedure](README.md#physical-forwarding-probe)
-  remains pending. The persistent daemon reuses the probe relay with explicit
-  enrollment, hotplug rediscovery, and systemd watchdog supervision.
+  The packaged daemon forwarded typing from the YUNZII keyboard on CachyOS.
+  A temporary per-key threshold blocked deliberate rapid H presses. The
+  emergency chord and a timed release each restored direct input. The daemon
+  resumed forwarding after unplugging and reconnecting the receiver, and udev
+  reapplied read access to that interface. The temporary threshold was removed
+  after the test. Natural chatter, physical mouse forwarding, suspend/resume,
+  and recovery after killing the service remain to be verified.
 
   Mouse forwarding preserves motion and filters `REL_WHEEL` and
   `REL_WHEEL_HI_RES` together. Discovery excludes virtual input devices,
@@ -47,4 +49,10 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
 
 - [ ] **Implement automatic bypass.** Match running programs by executable in the agent. Use a KWin script for focused-app and fullscreen rules, reporting to the agent over D-Bus. Defer X11/EWMH support. Show the active bypass reason in the UI. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
 - [ ] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
-- [ ] **Package and verify v1.** Build an Arch `PKGBUILD` that installs the service user, the device-access rules, and both units. Run the upstream feature checklist on the test PC and verify that service stop and package removal restore direct keyboard and mouse input. Retain the upstream MIT notice for reused material. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
+- [ ] **Package and verify v1.** Build an Arch `PKGBUILD` that installs the service user, the device-access rules, and both units. Run the upstream feature checklist on the test PC and verify that service stop and package removal restore direct keyboard and mouse input. Retain the upstream MIT notice for reused material.
+
+  The Arch package includes the daemon, system unit, dedicated account, udev
+  access rules, and upstream license. Live installation on CachyOS verified
+  that the dedicated account receives read/write access to uinput and read
+  access to the sole enrolled keyboard interface. The graphical session agent
+  and live package removal checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)

@@ -1,0 +1,2 @@
+ACTION=="add|change", SUBSYSTEM=="misc", KERNEL=="uinput", RUN+="/usr/bin/chatter-daemon device-access update uinput"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event[0-9]*", RUN+="/usr/bin/chatter-daemon device-access update %k"

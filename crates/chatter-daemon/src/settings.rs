@@ -1,10 +1,16 @@
-use std::{collections::BTreeMap, io, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+    time::Duration,
+};
 
 use chatter_filter::{Button, Input, MeasureFrom, Settings};
 use evdev::KeyCode;
 use serde::{Deserialize, Serialize};
 
-use crate::frame::MOUSE_BUTTONS;
+use crate::{frame::MOUSE_BUTTONS, ipc::MAX_SETTINGS};
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -219,8 +225,19 @@ fn windows_key(name: &str) -> Option<String> {
     Some(code.to_owned())
 }
 
-fn invalid(error: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+pub fn read_config(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    File::open(path)?
+        .take((MAX_SETTINGS + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_SETTINGS {
+        return Err(invalid("configuration file is too large"));
+    }
+    Ok(text)
+}
+
+pub fn invalid(message: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
 fn threshold(value: &str) -> Result<u32, &'static str> {

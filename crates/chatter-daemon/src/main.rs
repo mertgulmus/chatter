@@ -1,4 +1,6 @@
+mod access;
 mod device;
+mod enrollment;
 mod frame;
 mod ipc;
 mod probe;
@@ -28,11 +30,17 @@ enum Command {
     List,
     /// Convert a Windows config.txt and print Linux settings as TOML.
     ImportWindows { path: PathBuf },
+    /// Manage device access from udev and package hooks.
+    #[command(hide = true)]
+    DeviceAccess {
+        #[command(subcommand)]
+        command: access::Command,
+    },
     /// Run the watchdog-supervised daemon for explicitly enrolled devices.
     Serve {
         #[arg(long, default_value = "/run/chatter/agent.sock")]
         socket: PathBuf,
-        #[arg(long, default_value = "/etc/chatter/devices.toml")]
+        #[arg(long, default_value = access::ENROLLMENT_PATH)]
         devices: PathBuf,
         #[arg(long, default_value = "/var/lib/chatter/settings.toml")]
         settings: PathBuf,
@@ -129,6 +137,7 @@ fn run(command: Command) -> io::Result<()> {
             print!("{}", settings.serialize()?);
             Ok(())
         }
+        Command::DeviceAccess { command } => access::run(command),
         Command::Serve {
             socket,
             devices,
@@ -140,7 +149,7 @@ fn run(command: Command) -> io::Result<()> {
                 Control::Status => Request::Status,
                 Control::Settings => Request::Settings,
                 Control::Apply { path } => Request::Apply {
-                    toml: service::read_config(&path)?,
+                    toml: settings::read_config(&path)?,
                 },
                 Control::Diagnostics => Request::Diagnostics,
                 Control::Resume => Request::Resume,
