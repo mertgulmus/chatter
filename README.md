@@ -40,6 +40,20 @@ options and the Windows `config.txt` import, which lists entries that need
 manual mapping before you save. **Resume** and **Release** control forwarding
 independently of the filter settings. [Original app and screenshots](https://github.com/FreneticLLC/KeyboardChatterBlocker#screenshots)
 
+In **Other Settings**, **Save Stats Across Restarts** retains per-input totals
+and **Save Chatter Log as CSV** retains up to 5,000 blocked events. Both are
+daemon-wide settings and are off by default. The daemon saves activity
+collected while each option is enabled
+under `/var/lib/chatter/diagnostics/<uid>/` as `stats.json` or `chatter_log.csv`.
+Disabling an option stops new writes and keeps the existing file. The
+Chatter Log tab shows the newest 64 events. The daemon checkpoints changed
+files every five seconds and flushes them on a clean stop.
+
+For sound, put a WAV file at `${XDG_CONFIG_HOME:-$HOME/.config}/chatter/chatter.wav`
+and restart the desktop app. Playback uses `pw-play` from Arch's
+`pipewire-audio` package and plays once for a burst received in a single update.
+[PipeWire playback manual](https://man.archlinux.org/man/pw-cat.1.en)
+
 ## Physical forwarding probe
 
 1. Keep a second keyboard or SSH session available. Run
@@ -88,7 +102,7 @@ layout-specific key names may require manual mapping. Common key names, filter
 and logging preferences, and the supported mouse and wheel thresholds carry
 over. Pass the file to the probe with `--settings settings.toml`. The probe
 uses its filter fields. The service accepts the same file with `chatter-daemon control apply settings.toml`.
-Tray, application bypass, and persistent diagnostics are pending.
+Tray and application bypass are pending.
 
 
 ## System daemon
@@ -148,5 +162,5 @@ enrolled keyboard, a seat change, suspend and resume, or a relay error that
 makes continued forwarding unsafe. While armed, it waits for an enrolled
 interface that disconnects and reconnects. If a node appears before its udev
 permissions, `status` reports `awaiting_permissions` while the daemon retries.
-Diagnostics include per-input
-counts and the last 64 blocked events for the current seat session.
+Diagnostics include per-input counts and the last 64 blocked events for the
+current seat session, or the user's saved data when persistence is enabled.

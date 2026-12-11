@@ -1,3 +1,4 @@
+mod sound;
 mod view;
 
 use std::{
@@ -16,6 +17,7 @@ use gpui::{
     WindowOptions,
 };
 use gpui_component::{input::InputState, Root, Theme, ThemeMode};
+use sound::ChatterSound;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -99,6 +101,7 @@ struct Desktop {
     warnings: Vec<String>,
     tab: Tab,
     log_scroll: ScrollHandle,
+    sound: ChatterSound,
     connection_error: Option<String>,
     feedback: Option<Result<&'static str, String>>,
     busy: bool,
@@ -121,6 +124,7 @@ impl Desktop {
             warnings: Vec::new(),
             tab: Tab::Log,
             log_scroll: ScrollHandle::new(),
+            sound: ChatterSound::new(),
             connection_error: None,
             feedback: None,
             busy: false,
@@ -191,9 +195,13 @@ impl Desktop {
             .snapshot
             .as_ref()
             .and_then(|current| current.diagnostics.recent.back().map(|event| event.unix_ms));
-        if follow_log && next_event != last_event {
+        let new_chatter = self.snapshot.as_ref().is_some_and(|previous| {
+            snapshot.diagnostics.live_blocked > previous.diagnostics.live_blocked
+        });
+        if follow_log && (new_chatter || next_event != last_event) {
             self.log_scroll.scroll_to_bottom();
         }
+        self.sound.update(new_chatter);
         self.connection_error = None;
         self.snapshot = Some(snapshot);
     }
@@ -597,8 +605,18 @@ mod tests {
                 assert!(!view.capturing);
                 set_value(threshold, "83", window, cx);
                 set_value(&view.global, "125", window, cx);
+                view.tab = Tab::Other;
+                cx.notify();
             })
         });
+        cx.run_until_parked();
+        for checkbox in ["save-stats", "save-chatter-log"] {
+            let bounds = cx
+                .debug_bounds(checkbox)
+                .expect("Persistence checkbox is visible");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        }
 
         let save = cx
             .debug_bounds("save-settings")
@@ -608,6 +626,8 @@ mod tests {
         let settings = received.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(settings.global_threshold_ms, 125);
         assert_eq!(settings.thresholds_ms.get("KEY_H"), Some(&83));
+        assert!(settings.save_stats);
+        assert!(settings.save_chatter_log);
 
         for armed in [true, false] {
             let toggle = cx

@@ -36,8 +36,8 @@ pub struct SettingsFile {
     bypass_fullscreen: bool,
     bypass_only_on_focus: bool,
     bypass_programs: Vec<String>,
-    save_stats: bool,
-    save_chatter_log: bool,
+    pub save_stats: bool,
+    pub save_chatter_log: bool,
     pub thresholds_ms: BTreeMap<String, u32>,
 }
 

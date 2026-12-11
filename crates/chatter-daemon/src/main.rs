@@ -1,5 +1,6 @@
 mod access;
 mod device;
+mod diagnostics;
 mod enrollment;
 mod frame;
 mod ipc;

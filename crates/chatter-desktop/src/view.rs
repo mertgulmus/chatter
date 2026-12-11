@@ -237,7 +237,7 @@ impl Desktop {
                                 }),
                         )
                         .when(recent.is_some_and(|events| events.is_empty()), |body| {
-                            body.child(empty("No chatter detected in this session."))
+                            body.child(empty("No chatter to display."))
                         }),
                 ),
         )
@@ -266,7 +266,7 @@ impl Desktop {
                 .child(
                     div()
                         .when(counts.is_empty() && self.snapshot.is_some(), |body| {
-                            body.child(empty("No input counted in this session."))
+                            body.child(empty("No input counted yet."))
                         })
                         .children(counts.into_iter().enumerate().map(|(index, (key, count))| {
                             let total = count.forwarded.saturating_add(count.blocked);
@@ -467,6 +467,32 @@ impl Desktop {
                             })),
                     )
                     .child(
+                        Checkbox::new("save-stats")
+                            .debug_selector(|| "save-stats".into())
+                            .label("Save Stats Across Restarts")
+                            .checked(draft.is_some_and(|draft| draft.save_stats))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                if let Some(draft) = &mut view.draft {
+                                    draft.save_stats = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("save-chatter-log")
+                            .debug_selector(|| "save-chatter-log".into())
+                            .label("Save Chatter Log as CSV")
+                            .checked(draft.is_some_and(|draft| draft.save_chatter_log))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                if let Some(draft) = &mut view.draft {
+                                    draft.save_chatter_log = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         div()
                             .border_t_1()
                             .border_color(rgb(BORDER))
@@ -539,11 +565,15 @@ impl Desktop {
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
         let message = self
-            .feedback
+            .snapshot
             .as_ref()
-            .map(|message| match message {
-                Ok(text) => (text.to_string(), MUTED),
-                Err(text) => (text.clone(), 0x9b2e2e),
+            .and_then(|snapshot| snapshot.diagnostics.persistence_error.as_ref())
+            .map(|error| (error.clone(), 0x9b2e2e))
+            .or_else(|| {
+                self.feedback.as_ref().map(|message| match message {
+                    Ok(text) => (text.to_string(), MUTED),
+                    Err(text) => (text.clone(), 0x9b2e2e),
+                })
             })
             .or_else(|| {
                 self.connection_error

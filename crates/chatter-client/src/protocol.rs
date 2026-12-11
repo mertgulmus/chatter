@@ -95,6 +95,10 @@ pub struct Status {
 pub struct Diagnostics {
     pub counts: BTreeMap<String, Counts>,
     pub recent: VecDeque<Blocked>,
+    #[serde(default)]
+    pub live_blocked: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

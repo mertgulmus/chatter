@@ -1,21 +1,19 @@
 use std::{
-    fs::File,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use chatter_client::{
-    protocol::{Blocked, Diagnostics, Request, Status, MAX_SETTINGS},
+    protocol::{Request, Status, MAX_SETTINGS},
     settings::{invalid, read_config, SettingsFile},
 };
-use chatter_filter::{Button, Decision, Input, Settings};
-use evdev::KeyCode;
+use chatter_filter::Settings;
 use serde_json::{json, Value};
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
@@ -24,6 +22,7 @@ use signal_hook::{
 
 use crate::{
     device::Device,
+    diagnostics::{write_atomic, History},
     enrollment::Enrollment,
     ipc::Server,
     probe::{boot_time, disconnected},
@@ -32,7 +31,7 @@ use crate::{
 };
 
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_RECENT: usize = 64;
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 enum Node {
     Pending(Box<PendingRelay>),
@@ -49,7 +48,7 @@ struct State {
     release_reason: &'static str,
     awaiting_permissions: bool,
     next_discovery: Instant,
-    diagnostics: Diagnostics,
+    diagnostics: History,
 }
 
 pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()> {
@@ -60,12 +59,15 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         Err(error) => return Err(error),
     };
     let filter = settings_file.filter_settings()?;
+    let state_directory = settings
+        .parent()
+        .ok_or_else(|| invalid("settings need a parent directory"))?
+        .to_owned();
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
         flag::register(signal, Arc::clone(&stop))?;
     }
     let mut server = Server::bind(socket)?;
-    let mut watchdog = Watchdog::ready()?;
     let mut state = State {
         nodes: (0..enrollment.devices.len()).map(|_| None).collect(),
         enrollment,
@@ -76,10 +78,17 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         release_reason: "startup",
         awaiting_permissions: false,
         next_discovery: Instant::now(),
-        diagnostics: Diagnostics::default(),
+        diagnostics: History::default(),
     };
 
     let mut active = systemd::active_session();
+    state.diagnostics.switch_session(
+        &state_directory,
+        active.as_ref().map(|session| session.uid),
+        &state.settings_file,
+    );
+    let mut watchdog = Watchdog::ready()?;
+    let mut next_save = Instant::now() + SAVE_INTERVAL;
     let mut sleep_offset = boot_time()?;
     let monotonic_start = Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -92,8 +101,13 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         let session = systemd::active_session();
         if active != session {
             state.release("seat_changed");
-            state.diagnostics = Diagnostics::default();
             server.clear();
+            let _ = state.diagnostics.flush();
+            state.diagnostics.switch_session(
+                &state_directory,
+                session.as_ref().map(|session| session.uid),
+                &state.settings_file,
+            );
             active = session;
         }
 
@@ -106,9 +120,14 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
             state.handle(request, watchdog.is_active())
         })?;
         watchdog.tick()?;
+        if Instant::now() >= next_save {
+            let _ = state.diagnostics.flush();
+            next_save = Instant::now() + SAVE_INTERVAL;
+        }
         thread::sleep(Duration::from_millis(if state.armed { 5 } else { 20 }));
     }
-    Ok(())
+    state.release("shutdown");
+    state.diagnostics.flush()
 }
 
 impl State {
@@ -170,9 +189,7 @@ impl State {
                     Err(error) => Err(error),
                 },
                 Node::Forwarding(mut relay) => {
-                    match relay
-                        .step(|input, decision| observe(&mut self.diagnostics, input, decision))
-                    {
+                    match relay.step(|input, decision| self.diagnostics.observe(input, decision)) {
                         Ok(RelayOutcome::Continue) => Ok(Node::Forwarding(relay)),
                         Ok(RelayOutcome::Emergency) => {
                             drop(relay);
@@ -214,7 +231,13 @@ impl State {
                 }
                 let settings = SettingsFile::from_toml(&toml)?;
                 let filter = settings.filter_settings()?;
+                if self.settings_file.save_stats != settings.save_stats
+                    || self.settings_file.save_chatter_log != settings.save_chatter_log
+                {
+                    let _ = self.diagnostics.flush();
+                }
                 self.save_settings(&settings)?;
+                self.diagnostics.configure(&settings);
                 self.settings_file = settings;
                 self.filter = filter;
                 for node in self.nodes.iter_mut().flatten() {
@@ -224,7 +247,7 @@ impl State {
                 }
                 Ok(Value::Null)
             }
-            Request::Diagnostics => Ok(serde_json::to_value(&self.diagnostics)?),
+            Request::Diagnostics => Ok(serde_json::to_value(self.diagnostics.snapshot())?),
             Request::Resume => {
                 if !supervised {
                     return Err(io::Error::other("grabbing requires the systemd watchdog"));
@@ -244,56 +267,10 @@ impl State {
     }
 
     fn save_settings(&self, settings: &SettingsFile) -> io::Result<()> {
-        let parent = self
-            .settings_path
-            .parent()
-            .ok_or_else(|| invalid("settings need a parent directory"))?;
         let text = settings.serialize()?;
         if text.len() > MAX_SETTINGS {
             return Err(invalid("serialized settings file is too large"));
         }
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(text.as_bytes())?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&self.settings_path)?;
-        // The atomic rename is already visible. Keep the live settings in sync even
-        // if the filesystem cannot confirm the directory entry is durable.
-        if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
-            eprintln!("Could not sync settings directory: {error}");
-        }
-        Ok(())
-    }
-}
-
-fn observe(diagnostics: &mut Diagnostics, input: Input, decision: Decision) {
-    if decision == Decision::Suppress {
-        return;
-    }
-    let name = match input {
-        Input::Button(Button::Key(code) | Button::Mouse(code)) => {
-            format!("{:?}", KeyCode(code))
-        }
-        Input::VerticalWheel => String::from("wheel_change"),
-    };
-    let counts = diagnostics.counts.entry(name.clone()).or_default();
-    match decision {
-        Decision::Forward => counts.forwarded = counts.forwarded.saturating_add(1),
-        Decision::Chatter { elapsed } => {
-            counts.blocked = counts.blocked.saturating_add(1);
-            if diagnostics.recent.len() == MAX_RECENT {
-                diagnostics.recent.pop_front();
-            }
-            diagnostics.recent.push_back(Blocked {
-                input: name,
-                elapsed_us: elapsed.as_micros().try_into().unwrap_or(u64::MAX),
-                unix_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-                    .try_into()
-                    .unwrap_or(u64::MAX),
-            });
-        }
-        Decision::Suppress => {}
+        write_atomic(&self.settings_path, text.as_bytes())
     }
 }
