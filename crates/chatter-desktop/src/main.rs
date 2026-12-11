@@ -1,3 +1,4 @@
+mod agent;
 mod bypass;
 mod sound;
 mod view;
@@ -11,6 +12,7 @@ use std::{
 use chatter_client::{
     protocol::{self, Diagnostics, Request, Status, SOCKET_PATH},
     settings::{parse_input_name, read_config, SettingsFile},
+    shortcuts::Shortcut,
 };
 use gpui::{
     px, size, App, AppContext, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
@@ -18,7 +20,6 @@ use gpui::{
     WindowOptions,
 };
 use gpui_component::{input::InputState, Root, Theme, ThemeMode};
-use sound::ChatterSound;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -51,16 +52,10 @@ impl Operation {
         let request = match self {
             Self::Request(Request::Settings) => return Snapshot::fetch(path),
             Self::Request(request) => request,
-            Self::Save { base, draft } => {
-                if protocol::settings(path)? != base {
-                    return Err(io::Error::other(
-                        "Settings changed in another client. Reload before saving.",
-                    ));
-                }
-                Request::Apply {
-                    toml: draft.serialize()?,
-                }
-            }
+            Self::Save { base, draft } => Request::Apply {
+                toml: draft.serialize()?,
+                expected: Some(base.serialize()?),
+            },
         };
         protocol::request(path, request)?;
         Snapshot::fetch(path)
@@ -98,12 +93,12 @@ struct Desktop {
     minimum: Entity<InputState>,
     bypass_programs: Entity<InputState>,
     input_name: Entity<InputState>,
+    shortcut_fields: Vec<(Shortcut, Entity<InputState>)>,
     overrides: Vec<(String, Entity<InputState>)>,
     capturing: bool,
     warnings: Vec<String>,
     tab: Tab,
     log_scroll: ScrollHandle,
-    sound: ChatterSound,
     connection_error: Option<String>,
     feedback: Option<Result<&'static str, String>>,
     busy: bool,
@@ -127,12 +122,20 @@ impl Desktop {
                     .placeholder("One executable name or absolute path per line")
             }),
             input_name: cx.new(|cx| InputState::new(window, cx).placeholder("KEY_H")),
+            shortcut_fields: Shortcut::ALL
+                .into_iter()
+                .map(|action| {
+                    (
+                        action,
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Ctrl+KEY_F9")),
+                    )
+                })
+                .collect(),
             overrides: Vec::new(),
             capturing: false,
             warnings: Vec::new(),
             tab: Tab::Log,
             log_scroll: ScrollHandle::new(),
-            sound: ChatterSound::new(),
             connection_error: None,
             feedback: None,
             busy: false,
@@ -192,6 +195,12 @@ impl Desktop {
             self.warnings.clear();
             self.set_draft(snapshot.settings.clone(), window, cx);
         }
+        if let (Some(base), Some(draft)) = (&mut self.base, &mut self.draft) {
+            if base.enabled == draft.enabled {
+                draft.enabled = snapshot.settings.enabled;
+                base.enabled = snapshot.settings.enabled;
+            }
+        }
         let follow_log = self.tab == Tab::Log
             && self.log_scroll.max_offset().height + self.log_scroll.offset().y <= px(2.);
         let next_event = snapshot
@@ -209,7 +218,6 @@ impl Desktop {
         if follow_log && (new_chatter || next_event != last_event) {
             self.log_scroll.scroll_to_bottom();
         }
-        self.sound.update(new_chatter);
         self.connection_error = None;
         self.snapshot = Some(snapshot);
     }
@@ -244,6 +252,14 @@ impl Desktop {
             })
             .collect();
         set_value(&self.input_name, "", window, cx);
+        for (action, field) in &self.shortcut_fields {
+            set_value(
+                field,
+                draft.shortcuts.get(action).cloned().unwrap_or_default(),
+                window,
+                cx,
+            );
+        }
         self.capturing = false;
         self.draft = Some(draft);
     }
@@ -311,6 +327,14 @@ impl Desktop {
                 .iter()
                 .map(|(name, input)| Ok((name.clone(), value_ms(input, name, cx)?)))
                 .collect::<io::Result<_>>()?;
+            draft.shortcuts = self
+                .shortcut_fields
+                .iter()
+                .filter_map(|(action, field)| {
+                    let value = field.read(cx).value().trim().to_owned();
+                    (!value.is_empty()).then_some((*action, value))
+                })
+                .collect();
             draft.filter_settings()?;
             Ok(draft)
         };
@@ -478,16 +502,34 @@ fn value_ms(field: &Entity<InputState>, name: &str, cx: &App) -> io::Result<u32>
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    let path = match args.next() {
-        None => PathBuf::from(SOCKET_PATH),
-        Some(flag) if flag == "--socket" => match (args.next(), args.next()) {
-            (Some(path), None) => PathBuf::from(path),
+    let mut path = PathBuf::from(SOCKET_PATH);
+    let mut mode = agent::Launch::Manual;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--socket") => path = args.next().map(PathBuf::from).unwrap_or_else(|| usage(2)),
+            Some("--autostart") => mode = agent::Launch::Autostart,
+            Some("--window") => return run_window(path),
+            Some("--quit") => mode = agent::Launch::Quit,
+            Some("--help" | "-h") => usage(0),
             _ => usage(2),
-        },
-        Some(flag) if flag == "--help" || flag == "-h" => usage(0),
-        _ => usage(2),
-    };
-    let _agent = bypass::Agent::start(path.clone());
+        }
+    }
+    if let Err(error) = agent::run(path, mode) {
+        eprintln!("chatter-desktop: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run_window(path: PathBuf) {
+    use std::{io::BufRead, sync::mpsc};
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if line.is_err() || send.send(()).is_err() {
+                break;
+            }
+        }
+    });
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
@@ -519,7 +561,25 @@ fn main() {
                 },
             );
             match opened {
-                Ok(_) => cx.activate(true),
+                Ok(handle) => {
+                    cx.spawn(async move |cx| loop {
+                        match receive.try_recv() {
+                            Ok(()) => {
+                                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                let _ = cx.update(|cx| cx.quit());
+                                break;
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {}
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                    })
+                    .detach();
+                    cx.activate(true);
+                }
                 Err(error) => {
                     eprintln!("chatter-desktop: {error}");
                     std::process::exit(1);
@@ -529,7 +589,7 @@ fn main() {
 }
 
 fn usage(code: i32) -> ! {
-    println!("Usage: chatter-desktop [--socket PATH]");
+    println!("Usage: chatter-desktop [--socket PATH] [--autostart | --quit]");
     std::process::exit(code);
 }
 
@@ -564,13 +624,17 @@ mod tests {
         let mut service_status = status.clone();
         let service = thread::spawn(move || {
             let mut settings = SettingsFile::default();
-            for stream in listener.incoming().take(13) {
+            for stream in listener.incoming().take(12) {
                 let mut stream = BufReader::new(stream.unwrap());
                 let mut line = Vec::new();
                 stream.read_until(b'\n', &mut line).unwrap();
                 let data = match decode_request(&line).unwrap() {
                     Request::Settings => json!(settings.serialize().unwrap()),
-                    Request::Apply { toml } => {
+                    Request::Apply { toml, expected } => {
+                        assert_eq!(
+                            SettingsFile::from_toml(&expected.unwrap()).unwrap(),
+                            settings
+                        );
                         settings = SettingsFile::from_toml(&toml).unwrap();
                         sent.send(settings.clone()).unwrap();
                         Value::Null

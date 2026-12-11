@@ -7,6 +7,7 @@ mod ipc;
 mod probe;
 mod relay;
 mod service;
+mod shortcuts;
 mod systemd;
 
 use std::{fs, io, path::PathBuf, process::ExitCode, time::Duration};
@@ -150,6 +151,7 @@ fn run(command: Command) -> io::Result<()> {
                 Control::Status => Request::Status,
                 Control::Settings => Request::Settings,
                 Control::Apply { path } => Request::Apply {
+                    expected: None,
                     toml: settings::read_config(&path)?,
                 },
                 Control::Diagnostics => Request::Diagnostics,

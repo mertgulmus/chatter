@@ -6,6 +6,11 @@ use evdev::{EventType, InputEvent, MiscCode, RelativeAxisCode, SynchronizationCo
 
 const MAX_FRAME_EVENTS: usize = 1024;
 
+pub struct InputPolicy {
+    pub filtering: bool,
+    pub block: bool,
+}
+
 #[derive(Default)]
 pub struct Frame {
     events: Vec<InputEvent>,
@@ -34,13 +39,15 @@ impl Frame {
         filter: &mut Filter,
         at: Duration,
         output: &mut Vec<InputEvent>,
+        mut control: impl FnMut(Option<InputEvent>) -> Option<InputPolicy>,
         mut observe: impl FnMut(Input, Decision),
     ) {
         output.clear();
         let scroll = wheel_direction(&self.events, RelativeAxisCode::REL_WHEEL_HI_RES)
             .or_else(|| wheel_direction(&self.events, RelativeAxisCode::REL_WHEEL));
         let drop_scroll = scroll.is_some_and(|direction| {
-            let decision = filter.process(Event::VerticalScroll(direction), at);
+            let block = apply_control(filter, control(None));
+            let decision = filter.process_with_block(Event::VerticalScroll(direction), at, block);
             observe(Input::VerticalWheel, decision);
             decision != Decision::Forward
         });
@@ -49,7 +56,8 @@ impl Frame {
             match event.event_type() {
                 EventType::MISC if event.code() == MiscCode::MSC_SCAN.0 => scans.push(event),
                 EventType::KEY => {
-                    if filter_key(filter, event, at, &mut observe) == Decision::Forward {
+                    let block = apply_control(filter, control(Some(event)));
+                    if filter_key(filter, event, at, block, &mut observe) == Decision::Forward {
                         output.append(&mut scans);
                         output.push(event);
                     }
@@ -86,10 +94,21 @@ fn is_vertical_wheel(event: InputEvent) -> bool {
     )
 }
 
+fn apply_control(filter: &mut Filter, control: Option<InputPolicy>) -> bool {
+    match control {
+        Some(policy) => {
+            filter.set_enabled(policy.filtering);
+            policy.block
+        }
+        None => false,
+    }
+}
+
 fn filter_key(
     filter: &mut Filter,
     event: InputEvent,
     at: Duration,
+    block: bool,
     observe: &mut impl FnMut(Input, Decision),
 ) -> Decision {
     let action = match event.value() {
@@ -103,7 +122,7 @@ fn filter_key(
     } else {
         Button::Key(event.code())
     };
-    let decision = filter.process(Event::Button(button, action), at);
+    let decision = filter.process_with_block(Event::Button(button, action), at, block);
     if action == Action::Press {
         observe(Input::Button(button), decision);
     }
@@ -144,7 +163,13 @@ mod tests {
             .push(InputEvent::new(0, SynchronizationCode::SYN_REPORT.0, 0))
             .unwrap());
         let mut output = Vec::new();
-        frame.filter_into(filter, Duration::from_millis(ms), &mut output, |_, _| {});
+        frame.filter_into(
+            filter,
+            Duration::from_millis(ms),
+            &mut output,
+            |_| None,
+            |_, _| {},
+        );
         output
             .into_iter()
             .map(|event| (event.event_type().0, event.code(), event.value()))

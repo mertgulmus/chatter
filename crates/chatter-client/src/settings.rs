@@ -10,7 +10,10 @@ use chatter_filter::{Button, Input, MeasureFrom, Settings};
 use evdev::KeyCode;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::MAX_SETTINGS;
+use crate::{
+    protocol::MAX_SETTINGS,
+    shortcuts::{self, Bindings, Shortcut},
+};
 
 pub const MOUSE_BUTTONS: std::ops::RangeInclusive<u16> = KeyCode::BTN_LEFT.0..=KeyCode::BTN_TASK.0;
 
@@ -31,8 +34,10 @@ pub struct SettingsFile {
     pub minimum_chatter_ms: u32,
     pub measure_from: Timing,
     pub other_key_resets_timeout: bool,
-    start_hidden: bool,
-    hide_tray_icon: bool,
+    pub start_hidden: bool,
+    pub close_to_tray: bool,
+    pub hide_tray_icon: bool,
+    pub shortcuts: Bindings,
     pub bypass_fullscreen: bool,
     pub bypass_only_on_focus: bool,
     pub bypass_programs: Vec<String>,
@@ -51,7 +56,9 @@ impl Default for SettingsFile {
             measure_from: Timing::Press,
             other_key_resets_timeout: false,
             start_hidden: false,
+            close_to_tray: true,
             hide_tray_icon: false,
+            shortcuts: Bindings::new(),
             bypass_fullscreen: false,
             bypass_only_on_focus: false,
             bypass_programs: Vec::new(),
@@ -82,6 +89,7 @@ impl SettingsFile {
                 self.version
             )));
         }
+        shortcuts::compile(&self.shortcuts)?;
         let mut settings = Settings {
             enabled: self.enabled,
             global_threshold: millis(self.global_threshold_ms),
@@ -129,6 +137,43 @@ impl SettingsFile {
         (settings, diagnostics)
     }
 
+    fn import_shortcut(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
+        let action = match name {
+            "toggle" => Shortcut::Toggle,
+            "enable" => Shortcut::Enable,
+            "disable" => Shortcut::Disable,
+            "tempenable" => Shortcut::TemporaryEnable,
+            "tempdisable" => Shortcut::TemporaryDisable,
+            "showform" => Shortcut::ShowHide,
+            "tempblock" => Shortcut::HoldToBlock,
+            _ => return Err("unknown shortcut"),
+        };
+        if value.is_empty() {
+            return Ok(());
+        }
+        let keys = value
+            .split('+')
+            .map(|part| {
+                let name = part.trim().to_ascii_lowercase();
+                match name.as_str() {
+                    "ctrl" | "control" => Some("Ctrl".into()),
+                    "alt" => Some("Alt".into()),
+                    "shift" => Some("Shift".into()),
+                    "win" => Some("Meta".into()),
+                    "pause" => Some("KEY_PAUSE".into()),
+                    _ => windows_key(&name).filter(|key| key.starts_with("KEY_")),
+                }
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or("map the shortcut to Linux key codes")?;
+        let mut bindings = self.shortcuts.clone();
+        bindings.insert(action, keys.join("+"));
+        shortcuts::compile(&bindings)
+            .map_err(|_| "shortcut conflicts with another binding or is reserved")?;
+        self.shortcuts = bindings;
+        Ok(())
+    }
+
     fn apply_windows(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
         match name {
             "is_enabled" => self.enabled = boolean(value)?,
@@ -142,7 +187,10 @@ impl SettingsFile {
                 };
             }
             "other_key_resets_timeout" => self.other_key_resets_timeout = boolean(value)?,
-            "hide_in_system_tray" => self.start_hidden = boolean(value)?,
+            "hide_in_system_tray" => {
+                self.start_hidden = boolean(value)?;
+                self.close_to_tray = self.start_hidden;
+            }
             "disable_tray_icon" => self.hide_tray_icon = boolean(value)?,
             "auto_disable_on_fullscreen" => self.bypass_fullscreen = boolean(value)?,
             "disable_only_on_focus" => self.bypass_only_on_focus = boolean(value)?,
@@ -153,9 +201,7 @@ impl SettingsFile {
                 return Err("map Windows program names to Linux executables")
             }
             "exclude_injected" => return Err("Linux excludes virtual input devices by default"),
-            name if name.starts_with("hotkey_") => {
-                return Err("map the shortcut to Linux key codes")
-            }
+            name if name.starts_with("hotkey_") => self.import_shortcut(&name[7..], value)?,
             name if name.starts_with("key.") => {
                 let input =
                     windows_key(&name[4..]).ok_or("map this Windows key to an evdev code")?;
@@ -279,7 +325,8 @@ mod tests {
             "auto_disable_programs: game.exe\r\n",
             "hotkey_toggle: Ctrl+Alt+G\r\n",
         ));
-        assert_eq!(diagnostics.len(), 3);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(file.shortcuts[&Shortcut::Toggle], "Ctrl+Alt+KEY_G");
         assert!(diagnostics[0].starts_with("line 8"));
         let settings = SettingsFile::parse(&file.serialize().unwrap()).unwrap();
         assert!(settings.enabled);

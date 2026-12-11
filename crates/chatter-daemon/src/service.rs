@@ -11,9 +11,10 @@ use std::{
 
 use chatter_client::{
     protocol::{BypassReason, Request, Status, MAX_SETTINGS},
-    settings::{invalid, read_config, SettingsFile},
+    settings::{invalid, read_config, SettingsFile, MOUSE_BUTTONS},
+    shortcuts,
 };
-use chatter_filter::Settings;
+use chatter_filter::{Button, Input, Settings};
 use serde_json::{json, Value};
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
@@ -24,9 +25,11 @@ use crate::{
     device::Device,
     diagnostics::{write_atomic, History},
     enrollment::Enrollment,
+    frame::InputPolicy,
     ipc::Server,
     probe::{boot_time, disconnected},
     relay::{PendingRelay, Relay, RelayOutcome},
+    shortcuts::Shortcuts,
     systemd::{self, Watchdog},
 };
 
@@ -45,6 +48,7 @@ struct State {
     settings_path: PathBuf,
     settings_file: SettingsFile,
     filter: Settings,
+    shortcuts: Shortcuts,
     bypass: Option<(BypassReason, Instant)>,
     armed: bool,
     release_reason: &'static str,
@@ -61,6 +65,8 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         Err(error) => return Err(error),
     };
     let filter = settings_file.filter_settings()?;
+    let mut shortcuts = Shortcuts::default();
+    shortcuts.bindings = shortcuts::compile(&settings_file.shortcuts)?;
     let state_directory = settings
         .parent()
         .ok_or_else(|| invalid("settings need a parent directory"))?
@@ -76,6 +82,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         settings_path: settings,
         settings_file,
         filter,
+        shortcuts,
         bypass: None,
         armed: false,
         release_reason: "startup",
@@ -145,7 +152,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
 impl State {
     fn effective_filter(&self) -> Settings {
         let mut filter = self.filter.clone();
-        filter.enabled &= self.bypass.is_none();
+        filter.enabled &= self.bypass.is_none() && !self.shortcuts.temporary_bypass;
         filter
     }
 
@@ -170,6 +177,7 @@ impl State {
         self.armed = false;
         self.release_reason = reason;
         self.awaiting_permissions = false;
+        self.shortcuts.clear_devices();
         for node in &mut self.nodes {
             *node = None;
         }
@@ -224,7 +232,37 @@ impl State {
                     Err(error) => Err(error),
                 },
                 Node::Forwarding(mut relay) => {
-                    match relay.step(|input, decision| self.diagnostics.observe(input, decision)) {
+                    let shortcuts = &mut self.shortcuts;
+                    let enabled = &mut self.filter.enabled;
+                    let overrides = &self.filter.overrides;
+                    let auto_bypass = self.bypass.is_some();
+                    let outcome = relay.step(
+                        |event| {
+                            let consume =
+                                event.is_some_and(|event| shortcuts.event(i, event, enabled));
+                            let filtering = *enabled && !auto_bypass && !shortcuts.temporary_bypass;
+                            let block = filtering
+                                && shortcuts.blocking()
+                                && match event {
+                                    Some(event) if !MOUSE_BUTTONS.contains(&event.code()) => true,
+                                    event => {
+                                        let input = event.map_or(Input::VerticalWheel, |event| {
+                                            Input::Button(Button::Mouse(event.code()))
+                                        });
+                                        overrides
+                                            .get(&input)
+                                            .is_some_and(|threshold| !threshold.is_zero())
+                                    }
+                                };
+                            Some(InputPolicy {
+                                filtering,
+                                block: consume || block,
+                            })
+                        },
+                        |input, decision| self.diagnostics.observe(input, decision),
+                    );
+                    self.save_shortcut_enabled();
+                    match outcome {
                         Ok(RelayOutcome::Continue) => Ok(Node::Forwarding(relay)),
                         Ok(RelayOutcome::Emergency) => {
                             drop(relay);
@@ -237,7 +275,7 @@ impl State {
             };
             match result {
                 Ok(node) => self.nodes[i] = Some(node),
-                Err(error) if disconnected(&error) => {}
+                Err(error) if disconnected(&error) => self.shortcuts.disconnect(i),
                 Err(error) => return Err(error),
             }
         }
@@ -254,19 +292,39 @@ impl State {
                     .iter()
                     .filter(|node| matches!(node, Some(Node::Forwarding(_))))
                     .count(),
-                filter_enabled: self.filter.enabled && self.bypass.is_none(),
+                filter_enabled: self.filter.enabled
+                    && self.bypass.is_none()
+                    && !self.shortcuts.temporary_bypass,
+                temporary_bypass: self.shortcuts.temporary_bypass,
+                holding_block: self.filter.enabled
+                    && self.bypass.is_none()
+                    && !self.shortcuts.temporary_bypass
+                    && self.shortcuts.blocking(),
+                window_toggles: self.shortcuts.window_toggles,
                 release_reason: (!self.armed).then(|| self.release_reason.to_owned()),
                 watchdog: supervised,
                 awaiting_permissions: self.awaiting_permissions,
                 bypass_reason: self.bypass.as_ref().map(|(reason, _)| reason.clone()),
             })?),
             Request::Settings => Ok(json!(self.settings_file.serialize()?)),
-            Request::Apply { toml } => {
-                if toml.len() > MAX_SETTINGS {
+            Request::Apply { toml, expected } => {
+                if toml.len() > MAX_SETTINGS
+                    || expected
+                        .as_ref()
+                        .is_some_and(|text| text.len() > MAX_SETTINGS)
+                {
                     return Err(invalid("settings file is too large"));
+                }
+                if let Some(expected) = expected {
+                    if SettingsFile::from_toml(&expected)? != self.settings_file {
+                        return Err(io::Error::other(
+                            "Settings changed in another client. Reload before saving.",
+                        ));
+                    }
                 }
                 let settings = SettingsFile::from_toml(&toml)?;
                 let filter = settings.filter_settings()?;
+                let bindings = shortcuts::compile(&settings.shortcuts)?;
                 if self.settings_file.save_stats != settings.save_stats
                     || self.settings_file.save_chatter_log != settings.save_chatter_log
                 {
@@ -282,6 +340,7 @@ impl State {
                 }
                 self.settings_file = settings;
                 self.filter = filter;
+                self.shortcuts.bindings = bindings;
                 self.refresh_filter();
                 Ok(Value::Null)
             }
@@ -310,6 +369,22 @@ impl State {
             Request::Release => {
                 self.release("client_request");
                 Ok(Value::Null)
+            }
+        }
+    }
+
+    fn save_shortcut_enabled(&mut self) {
+        if self.filter.enabled == self.settings_file.enabled {
+            return;
+        }
+        let mut settings = self.settings_file.clone();
+        settings.enabled = self.filter.enabled;
+        match self.save_settings(&settings) {
+            Ok(()) => self.settings_file = settings,
+            Err(error) => {
+                self.filter.enabled = self.settings_file.enabled;
+                self.refresh_filter();
+                eprintln!("Could not save setting changed by keyboard shortcut: {error}");
             }
         }
     }

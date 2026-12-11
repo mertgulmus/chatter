@@ -53,11 +53,21 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   hardware event remains part of v1 acceptance testing.
 
 - [x] **Implement automatic bypass.** The desktop agent matches running programs by executable and uses KWin reports over D-Bus for focused-app and fullscreen rules. The desktop status shows the matched rule. Live Plasma Wayland checks with a separate daemon verified that all three rules activate and clear, and that the daemon restores filtering after the agent exits unexpectedly. Physical forwarding during bypass remains part of v1 acceptance testing. X11/EWMH support is deferred. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
-- [ ] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
+- [x] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
+  The daemon supports all seven shortcut actions. The desktop editor imports
+  supported Windows bindings and accepts Linux evdev chords. Hold to block
+  preserves the releases of already forwarded presses. On Plasma Wayland, an
+  isolated agent verified start-hidden behavior, StatusNotifierItem
+  registration and hide/show, window close with both close-to-tray settings,
+  reopening via the launcher, and quit requesting device release. Physical
+  shortcut presses and a fresh graphical login remain part of acceptance.
+
 - [ ] **Package and verify v1.** Build an Arch `PKGBUILD` that installs the service user, the device-access rules, and both units. Run the upstream feature checklist on the test PC and verify that service stop and package removal restore direct keyboard and mouse input. Retain the upstream MIT notice for reused material.
 
   The Arch package includes the daemon, system unit, dedicated account, udev
   access rules, and upstream license. Live installation on CachyOS verified
   that the dedicated account receives read/write access to uinput and read
-  access to the sole enrolled keyboard interface. Packaging the graphical
-  session agent and live package removal checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
+  access to the sole enrolled keyboard interface. The updated Arch archive
+  also includes the desktop executable, launcher, and XDG autostart entry.
+  Installing and removing that archive on the test PC and completing physical
+  acceptance checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)

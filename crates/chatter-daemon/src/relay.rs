@@ -10,7 +10,7 @@ use evdev::{raw_stream::RawDevice, uinput::VirtualDevice, EventType, InputEvent,
 
 use crate::{
     device::{create_output, Device, Kind},
-    frame::Frame,
+    frame::{Frame, InputPolicy},
 };
 
 const REGISTER_DELAY: Duration = Duration::from_millis(500);
@@ -99,7 +99,11 @@ impl Relay {
         self.filter.set_settings(settings);
     }
 
-    pub fn step(&mut self, mut observe: impl FnMut(Input, Decision)) -> io::Result<RelayOutcome> {
+    pub fn step(
+        &mut self,
+        mut control: impl FnMut(Option<InputEvent>) -> Option<InputPolicy>,
+        mut observe: impl FnMut(Input, Decision),
+    ) -> io::Result<RelayOutcome> {
         let events = match self.source.fetch_events() {
             Ok(events) => events,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -122,6 +126,7 @@ impl Relay {
                 &mut self.filter,
                 timestamp,
                 &mut self.forwarded,
+                &mut control,
                 &mut observe,
             );
             if !self.forwarded.is_empty() {

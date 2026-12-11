@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard Chatter Blocker
+Exec=chatter-desktop --autostart
+TryExec=chatter-desktop
+Icon=input-keyboard
+Terminal=false

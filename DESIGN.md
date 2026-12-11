@@ -50,3 +50,23 @@ and signal handling for clean shutdown. The persistent service uses the same
 relay with a systemd watchdog. It starts released and requires an explicit
 resume from the active session before grabbing. An emergency release leaves
 all enrolled devices ungrabbed until the user resumes forwarding.
+
+
+## Keyboard shortcuts and desktop lifecycle
+
+The daemon matches shortcut chords against physical key state from enrolled
+nodes, before chatter filtering. A repeat cannot reactivate a chord. Removing
+a device clears its held keys. Toggle, enable and disable commit through the
+same atomic settings writer as the agent. The settings editor includes its
+last saved settings in the apply request, so a shortcut cannot race the
+editor into overwriting a change. Temporary bypass clears when forwarding is
+released. Hold to block preserves releases for forwarded presses and keeps the
+emergency release available.
+
+The agent owns the StatusNotifierItem and the session D-Bus control name.
+It starts the GPUI window in a child process because GPUI stops its Linux
+event loop when the last window closes. The agent continues handling bypass
+and sound while the window is closed. A second launcher invocation asks the
+existing agent to show the window. A pipe lets the agent close the child and
+ensures the child exits when the agent goes away. The XDG login entry starts
+the agent in the graphical session.

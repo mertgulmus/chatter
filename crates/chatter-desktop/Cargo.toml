@@ -10,6 +10,7 @@ chrono = "0.4"
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 gpui-component-assets = "0.5.1"
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 tempfile = "3"
 zbus = "5"
 

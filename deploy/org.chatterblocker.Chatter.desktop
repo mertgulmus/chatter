@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard Chatter Blocker
+Comment=Configure keyboard and mouse chatter filtering
+Exec=chatter-desktop
+Icon=input-keyboard
+Terminal=false
+Categories=Settings;HardwareSettings;

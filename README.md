@@ -68,6 +68,35 @@ rules use KDE Plasma 6 on Wayland. The status shows the matched rule while
 the daemon continues forwarding input, and the emergency release chord still
 works. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/)
 
+### Shortcuts and tray
+
+Configure shortcuts in **Other Settings** using evdev key names joined by
+`+`, such as `Ctrl+Alt+KEY_F9` or `KEY_PAUSE`. The names `Ctrl`, `Alt`,
+`Shift`, and `Meta` accept either side. Use `KEY_LEFTCTRL` or another
+explicit evdev name to choose a side. Leave a field blank to clear it.
+Shortcuts are active on enrolled devices while the daemon is forwarding.
+Left Ctrl + Left Alt + Esc always releases the devices.
+
+**Toggle**, **Enable**, and **Disable** change the saved filter setting.
+**Temporarily Bypass Filtering** pauses filtering until **End Temporary
+Bypass** is used or forwarding is released. **Hold to Block** suppresses new
+keyboard presses, repeats, and configured mouse inputs while held and filtering
+is active. A release for an already forwarded press still goes through.
+
+The tray menu can show or hide the window and quit. On quit the session agent
+requests that the daemon release all devices. When **Keep Running When Window
+Closes** is enabled, closing the window keeps the tray, automatic bypass, and
+optional sound running. **Hide Tray Icon** removes the icon. To reopen the
+controls, use the app launcher, run `chatter-desktop`, or use the configured
+show/hide shortcut. To quit with the tray icon hidden, run
+`chatter-desktop --quit`.
+
+The Arch package starts the agent at graphical login through XDG Autostart.
+Enable **Start Hidden at Login** to launch with the controls closed. To disable
+login startup, disable Keyboard Chatter Blocker in the desktop's Autostart
+settings. The daemon still requires an explicit **Resume** after startup.
+[Desktop Application Autostart Specification](https://specifications.freedesktop.org/autostart/latest/)
+
 ## Physical forwarding probe
 
 1. Keep a second keyboard or SSH session available. Run
@@ -116,16 +145,16 @@ layout-specific key names may require manual mapping. Common key names, filter
 and logging preferences, and the supported mouse and wheel thresholds carry
 over. Pass the file to the probe with `--settings settings.toml`. The probe
 uses its filter fields. The service accepts the same file with `chatter-daemon control apply settings.toml`.
-Tray controls and configurable shortcuts are pending.
-
 
 ## System daemon
 
 Build the [Arch package](PKGBUILD) with `makepkg` from the repository root.
 Install the resulting package using `pacman -U`. The package provides the
-daemon, its systemd unit, the dedicated `chatter` account configuration,
-udev rules, and an empty enrollment file. The daemon starts released, and
+daemon, desktop launcher and login entry, systemd system unit, dedicated
+`chatter` account configuration, udev rules, and an empty enrollment file. The daemon starts released, and
 the default enrollment grants no access to physical input nodes.
+After upgrading an existing installation, run `sudo systemctl restart chatter.service`
+to load the new daemon before opening the updated desktop app.
 
 Create a root-managed `/etc/chatter/devices.toml` using the identity values
 printed by `chatter-daemon list`. Prefix the hexadecimal vendor and product
@@ -151,7 +180,7 @@ the file so it releases its existing device descriptors.
 sudo modprobe uinput
 sudo udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput --settle
 sudo udevadm trigger --action=change --subsystem-match=input --sysname-match='event*' --settle
-sudo systemctl start chatter.service
+sudo systemctl enable --now chatter.service
 ```
 
 The udev rules give the dedicated account read-write access to `/dev/uinput`

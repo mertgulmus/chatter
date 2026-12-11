@@ -1,3 +1,4 @@
+use chatter_client::settings::SettingsFile;
 use chatter_client::{
     protocol::{BypassReason, Request},
     settings::Timing,
@@ -88,6 +89,8 @@ impl Desktop {
             {
                 "Bypassing"
             }
+            Some(status) if status.forwarding > 0 && status.holding_block => "Hold to block active",
+            Some(status) if status.forwarding > 0 && status.temporary_bypass => "Temporary bypass",
             Some(status) if status.forwarding > 0 && status.filter_enabled => "Filtering",
             Some(status) if status.forwarding > 0 => "Forwarding",
             Some(status) if status.armed => "Waiting for device",
@@ -550,6 +553,40 @@ impl Desktop {
                                         cx.notify();
                                     })),
                             ),
+                    )
+                    .child(
+                        div().flex().flex_col().gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Desktop"))
+                            .children([
+                                ("start-hidden", "Start Hidden at Login",
+                                    draft.is_some_and(|draft| draft.start_hidden),
+                                    (|settings: &mut SettingsFile, value| settings.start_hidden = value) as fn(&mut SettingsFile, bool)),
+                                ("close-to-tray", "Keep Running When Window Closes",
+                                    draft.is_some_and(|draft| draft.close_to_tray),
+                                    |settings: &mut SettingsFile, value| settings.close_to_tray = value),
+                                ("hide-tray-icon", "Hide Tray Icon",
+                                    draft.is_some_and(|draft| draft.hide_tray_icon),
+                                    |settings: &mut SettingsFile, value| settings.hide_tray_icon = value),
+                            ].into_iter().map(|(id, label, checked, set): (_, _, _, fn(&mut SettingsFile, bool))| {
+                                Checkbox::new(id).label(label).checked(checked).disabled(disabled)
+                                    .on_click(cx.listener(move |view, checked: &bool, _, cx| {
+                                        if let Some(draft) = &mut view.draft {
+                                            set(draft, *checked);
+                                        }
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                    .child(
+                        div().flex().flex_col().gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Shortcuts"))
+                            .child(div().text_sm().text_color(rgb(MUTED))
+                                .child("Use evdev key names, with optional Ctrl, Alt, Shift, or Meta. Shortcuts work on enrolled keyboards while forwarding."))
+                            .children(self.shortcut_fields.iter().map(|(action, field)| {
+                                div().flex().items_center().gap_2()
+                                    .child(div().w(px(208.)).child(action.label()))
+                                    .child(div().flex_1().child(Input::new(field).disabled(disabled)))
+                            })),
                     )
                     .child(
                         div()

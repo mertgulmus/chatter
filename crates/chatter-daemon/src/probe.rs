@@ -116,11 +116,14 @@ fn relay(
             if !poll(relay.source(), POLL_INTERVAL)? {
                 continue;
             }
-            if relay.step(|input, decision| {
-                if let Some(diagnostics) = &mut diagnostics {
-                    diagnostics.observe(input, decision);
-                }
-            })? == RelayOutcome::Emergency
+            if relay.step(
+                |_| None,
+                |input, decision| {
+                    if let Some(diagnostics) = &mut diagnostics {
+                        diagnostics.observe(input, decision);
+                    }
+                },
+            )? == RelayOutcome::Emergency
             {
                 eprintln!("Emergency release activated.");
                 break;

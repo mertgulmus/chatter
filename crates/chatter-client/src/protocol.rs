@@ -21,9 +21,15 @@ pub const VERSION: u16 = 1;
 pub enum Request {
     Status,
     Settings,
-    Apply { toml: String },
+    Apply {
+        toml: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
+    },
     Diagnostics,
-    SetBypass { reason: Option<BypassReason> },
+    SetBypass {
+        reason: Option<BypassReason>,
+    },
     Resume,
     Release,
 }
@@ -90,6 +96,12 @@ pub struct Status {
     pub watchdog: bool,
     #[serde(default)]
     pub awaiting_permissions: bool,
+    #[serde(default)]
+    pub temporary_bypass: bool,
+    #[serde(default)]
+    pub holding_block: bool,
+    #[serde(default)]
+    pub window_toggles: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bypass_reason: Option<BypassReason>,
 }

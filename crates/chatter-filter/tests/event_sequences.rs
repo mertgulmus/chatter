@@ -234,3 +234,22 @@ fn disabling_filtering_mid_press_keeps_the_blocked_sequence_paired() {
         ],
     );
 }
+
+#[test]
+fn hold_block_preserves_releases_and_discards_the_rest_of_a_blocked_press() {
+    let mut filter = Filter::new(enabled());
+    for (time, button, action, block, expected) in [
+        (0, LEFT_SHIFT, Press, false, Forward),
+        (10, L, Press, true, Suppress),
+        (15, LEFT_SHIFT, Repeat, true, Suppress),
+        (16, LEFT_SHIFT, Release, true, Forward),
+        (18, L, Repeat, false, Suppress),
+        (20, L, Release, false, Suppress),
+        (25, L, Press, false, Forward),
+    ] {
+        assert_eq!(
+            filter.process_with_block(key(button, action), ms(time), block),
+            expected,
+        );
+    }
+}

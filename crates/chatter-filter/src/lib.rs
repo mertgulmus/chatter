@@ -130,13 +130,24 @@ impl Filter {
     }
 
     pub fn process(&mut self, event: Event, at: Duration) -> Decision {
+        self.process_with_block(event, at, false)
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.settings.enabled = enabled;
+    }
+
+    /// The hold shortcut blocks new presses and repeats. Forwarded presses
+    /// retain their release, so ending a hold cannot leave a modifier down.
+    pub fn process_with_block(&mut self, event: Event, at: Duration, block: bool) -> Decision {
         match event {
-            Event::Button(button, action) => self.button(button, action, at),
+            Event::Button(button, action) => self.button(button, action, at, block),
+            Event::VerticalScroll(_) if block => Decision::Suppress,
             Event::VerticalScroll(direction) => self.scroll(direction, at),
         }
     }
 
-    fn button(&mut self, button: Button, action: Action, at: Duration) -> Decision {
+    fn button(&mut self, button: Button, action: Action, at: Duration, block: bool) -> Decision {
         let state = self.buttons.entry(button).or_default();
         match action {
             Action::Press => {
@@ -144,19 +155,24 @@ impl Filter {
                     return held.decision();
                 }
 
-                let decision = press(
-                    &self.settings,
-                    &mut self.last_pressed,
-                    Input::Button(button),
-                    &mut state.timing,
-                    at,
-                );
+                let decision = if block {
+                    Decision::Suppress
+                } else {
+                    press(
+                        &self.settings,
+                        &mut self.last_pressed,
+                        Input::Button(button),
+                        &mut state.timing,
+                        at,
+                    )
+                };
                 state.held = Some(match decision {
                     Decision::Forward => Held::Forwarded,
                     _ => Held::Suppressed,
                 });
                 decision
             }
+            Action::Repeat if block => Decision::Suppress,
             Action::Repeat => state.held.map_or(Decision::Forward, Held::decision),
             Action::Release => match state.held.take() {
                 Some(Held::Suppressed) => Decision::Suppress,
