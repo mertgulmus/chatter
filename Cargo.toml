@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/chatter-filter", "crates/chatter-daemon"]
+resolver = "2"

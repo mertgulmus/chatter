@@ -1,0 +1,38 @@
+# Linux service design
+
+The privileged daemon owns the selected evdev file descriptors and creates one
+uinput device per selected input node. The session agent owns the GPUI window,
+tray, KWin integration, and application matching. It has no device access.
+
+## Device access
+
+The packaged service runs as a dedicated `chatter` account. The installed
+udev rules grant that account access to uinput and explicitly enrolled physical
+nodes. Enrollment matches each interface by vendor, product, phys and uniq.
+Each interface is enrolled separately, including keyboard interfaces exposed
+by mice. The desktop account receives no new device grants. Devices under
+`/sys/devices/virtual` and the daemon's own uinput devices are excluded.
+This covers devices created with uinput. It does not distinguish an emulated
+USB device from hardware if the kernel presents it as physical USB input.
+
+## Settings and IPC
+
+The daemon owns `/var/lib/chatter/settings.toml` with private service-account
+permissions. The agent reads settings and requests changes through a
+versioned Unix stream protocol. The daemon validates updates and atomically
+replaces the settings file. Device enrollment is an administrator action.
+
+The service listens on `/run/chatter/agent.sock`. The unprivileged agent can
+connect, but the service authenticates each peer using `SO_PEERCRED` and
+the active local seat session from logind before accepting requests or
+delivering events. Access ends when the session loses the seat. The agent
+sends the active bypass reason. The daemon sends blocked-event metadata and
+counts, with no stream of accepted keystrokes.
+
+## Forwarding probe
+
+The foreground probe operates on one selected node. The probe has a
+kernel-delivered deadline, a fixed Left Ctrl + Left Alt + Esc release chord,
+and signal handling for clean shutdown. Production service supervision will
+add a systemd watchdog and must leave devices ungrabbed after an emergency
+release until the user explicitly re-enables grabbing.
