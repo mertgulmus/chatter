@@ -22,13 +22,17 @@ diagnostic checkpoints off the input thread and makes sound opt-in.
   retried a failed startup request, then stopped retrying on success. A mock
   player verified sound switching. A supervised test daemon with a nonexistent
   selector preserved manual release across startup requests.
+- [x] Verify emergency release on the enrolled keyboard. Left Ctrl + Left Alt
+  + Esc changed the release reason to `emergency_chord` and forwarding to
+  zero. The user confirmed direct typing worked. Manual resume restored
+  forwarding on one keyboard with filtering enabled.
 - [ ] Check fresh Plasma login with automatic forwarding enabled and disabled.
 - [ ] Suspend while forwarding and verify automatic recovery on wake. Repeat
   after manual and emergency release and verify devices stay released.
 - [ ] Verify sustained high-rate mouse motion alongside keyboard input on an
   enrolled mouse. Check for queue overflow or unexpected release.
 - [ ] Clear bindings while holding the block key, release it, restore the
-  binding and confirm normal typing and emergency release.
+  binding and confirm normal typing.
 - [ ] Check silence with an existing WAV file, then enable sound, verify a
   blocked event plays it, and disable it again.
 - [ ] Tag and publish after hardware acceptance.
