@@ -1,5 +1,5 @@
 use std::{
-    ffi::{c_char, c_int, CStr},
+    ffi::{c_char, c_int, CStr, CString},
     io, ptr,
     time::{Duration, Instant},
 };
@@ -39,6 +39,7 @@ pub fn active_session() -> Option<Session> {
 }
 
 pub struct Watchdog {
+    timeout: Option<Duration>,
     interval: Option<Duration>,
     last_ping: Instant,
 }
@@ -49,10 +50,29 @@ impl Watchdog {
         // SAFETY: micros is writable, and the environment is left untouched.
         let enabled = checked(unsafe { sd_watchdog_enabled(0, &mut micros) })? > 0;
         let notified = notify(c"READY=1")? > 0;
+        let timeout = (enabled && notified).then(|| Duration::from_micros(micros));
         Ok(Self {
-            interval: (enabled && notified).then(|| Duration::from_micros(micros / 2)),
+            timeout,
+            interval: timeout.map(|timeout| timeout / 2),
             last_ping: Instant::now(),
         })
+    }
+
+    /// Pings now and changes the timeout systemd enforces, or restores the
+    /// configured one with `None`.
+    pub fn set_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        let Some(configured) = self.timeout else {
+            return Ok(());
+        };
+        let timeout = timeout.unwrap_or(configured);
+        let state = CString::new(format!("WATCHDOG=1\nWATCHDOG_USEC={}", timeout.as_micros()))
+            .expect("formatted state has no NUL");
+        if notify(&state)? == 0 {
+            return Err(io::Error::other("systemd watchdog socket is unavailable"));
+        }
+        self.interval = Some(timeout / 2);
+        self.last_ping = Instant::now();
+        Ok(())
     }
 
     pub fn is_active(&self) -> bool {

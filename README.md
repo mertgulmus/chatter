@@ -201,7 +201,7 @@ chatter-daemon control release
 `resume` arms forwarding. The settings file's `enabled` switch controls
 chatter filtering independently. The daemon starts released, including after
 a restart. It releases all enrolled devices on the emergency chord from an
-enrolled keyboard, a seat change, suspend and resume, or a relay error that
+enrolled keyboard, a seat change, before system sleep, or a relay error that
 makes continued forwarding unsafe. While armed, it waits for an enrolled
 interface that disconnects and reconnects. If a node appears before its udev
 permissions, `status` reports `awaiting_permissions` while the daemon retries.

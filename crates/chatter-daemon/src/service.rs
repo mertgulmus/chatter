@@ -30,12 +30,16 @@ use crate::{
     probe::{boot_time, disconnected},
     relay::{PendingRelay, Relay, RelayOutcome},
     shortcuts::Shortcuts,
+    sleep::{self, SleepEvent},
     systemd::{self, Watchdog},
 };
 
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const BYPASS_TIMEOUT: Duration = Duration::from_secs(3);
+/// Watchdog timeout while sleep is pending. Device suspend, resume and
+/// hibernation image writes advance the monotonic clock with user space frozen.
+const SLEEP_WATCHDOG: Duration = Duration::from_secs(30 * 60);
 
 enum Node {
     Pending(Box<PendingRelay>),
@@ -51,6 +55,7 @@ struct State {
     shortcuts: Shortcuts,
     bypass: Option<(BypassReason, Instant)>,
     armed: bool,
+    sleeping: bool,
     release_reason: &'static str,
     awaiting_permissions: bool,
     next_discovery: Instant,
@@ -85,6 +90,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         shortcuts,
         bypass: None,
         armed: false,
+        sleeping: false,
         release_reason: "startup",
         awaiting_permissions: false,
         next_discovery: Instant::now(),
@@ -97,6 +103,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         active.as_ref().map(|session| session.uid),
         &state.settings_file,
     );
+    let sleep_events = sleep::monitor();
     let mut watchdog = Watchdog::ready()?;
     let mut next_save = Instant::now() + SAVE_INTERVAL;
     let mut sleep_offset = boot_time()?;
@@ -106,8 +113,29 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         if offset.saturating_sub(sleep_offset) > Duration::from_millis(100) {
             state.release("resume_from_suspend");
             state.set_bypass(None);
+            state.sleeping = false;
+            watchdog.set_timeout(None)?;
         }
         sleep_offset = offset;
+
+        while let Ok(event) = sleep_events.try_recv() {
+            match event {
+                SleepEvent::Preparing(lock) => {
+                    if state.armed {
+                        state.release("prepare_for_sleep");
+                    }
+                    state.set_bypass(None);
+                    state.sleeping = true;
+                    watchdog.set_timeout(Some(SLEEP_WATCHDOG))?;
+                    // Closing the lock lets logind proceed.
+                    drop(lock);
+                }
+                SleepEvent::Resumed => {
+                    state.sleeping = false;
+                    watchdog.set_timeout(None)?;
+                }
+            }
+        }
 
         let session = systemd::active_session();
         if active != session {
@@ -358,6 +386,9 @@ impl State {
             Request::Resume => {
                 if !supervised {
                     return Err(io::Error::other("grabbing requires the systemd watchdog"));
+                }
+                if self.sleeping {
+                    return Err(io::Error::other("the system is preparing to sleep"));
                 }
                 if self.nodes.is_empty() {
                     return Err(invalid("no devices are enrolled"));

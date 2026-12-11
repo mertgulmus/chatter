@@ -51,6 +51,16 @@ relay with a systemd watchdog. It starts released and requires an explicit
 resume from the active session before grabbing. An emergency release leaves
 all enrolled devices ungrabbed until the user resumes forwarding.
 
+The kernel keeps advancing the monotonic clock while it suspends and resumes
+devices with user space frozen. On the test PC this took 4.1 s, enough to
+expire the 5 s watchdog. The daemon therefore holds a logind delay inhibitor.
+On `PrepareForSleep` it releases the devices, raises the watchdog timeout to
+30 minutes so hibernation also fits, refuses resume, and only then closes the
+lock. When logind reports wake-up, it restores the 5 s timeout and takes a
+new lock. A jump of boot time past monotonic time also restores the timeout,
+in case the wake-up signal is lost. The unit restarts on failure, and a
+restarted daemon starts released.
+
 
 ## Keyboard shortcuts and desktop lifecycle
 

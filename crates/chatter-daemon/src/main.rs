@@ -8,6 +8,7 @@ mod probe;
 mod relay;
 mod service;
 mod shortcuts;
+mod sleep;
 mod systemd;
 
 use std::{fs, io, path::PathBuf, process::ExitCode, time::Duration};

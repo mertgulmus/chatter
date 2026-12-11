@@ -18,10 +18,10 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
 
 ## Implementation
 
-- [ ] **Port the filter and its defaults as a pure, tested crate.** Preserve global and per-key thresholds, zero-threshold overrides, minimum chatter time, press- or release-based timing, and the option for another key to reset the timeout. Cover mouse buttons and scroll-wheel direction changes. Never treat a key repeat event (value 2) as a new press. Unit-test it with recorded event sequences: chatter, fast legitimate double letters such as "ll", held modifiers, and wheel reversal.
+- [x] **Port the filter and its defaults as a pure, tested crate.** Preserve global and per-key thresholds, zero-threshold overrides, minimum chatter time, press- or release-based timing, and the option for another key to reset the timeout. Cover mouse buttons and scroll-wheel direction changes. Never treat a key repeat event (value 2) as a new press. Unit-test it with recorded event sequences: chatter, fast legitimate double letters such as "ll", held modifiers, and wheel reversal.
 
-  The `chatter-filter` crate and synthetic event-sequence tests are in place. Add hardware captures during the forwarding milestone.
-- [ ] **Prove input forwarding and recovery on Arch/CachyOS.** Settle the daemon/agent split, IPC, and device access before writing the forwarding code. Start with a foreground CLI on one selected keyboard, grabbing only the keyboard, with a second keyboard or SSH available. Then verify:
+  The `chatter-filter` crate and synthetic event-sequence tests are in place. Hardware acceptance confirmed the filter on real chatter: diagnostics recorded the timing of natural F and L chatter. No raw evdev capture was added to the tests.
+- [x] **Prove input forwarding and recovery on Arch/CachyOS.** Settle the daemon/agent split, IPC, and device access before writing the forwarding code. Start with a foreground CLI on one selected keyboard, grabbing only the keyboard, with a second keyboard or SSH available. Then verify:
   - **Safe grab**: wait until no keys are held (`EVIOCGKEY`) before grabbing, so a key pressed to launch the CLI is not left stuck down.
   - **Clean event dropping**: a blocked press drops its `MSC_SCAN` and its matching release, and any `SYN_REPORT` frame left empty is dropped.
   - **Device identity**: select devices by vendor, product, `phys`, and `uniq`, not `eventN`, and handle mice that expose a second keyboard-type node.
@@ -34,8 +34,13 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   emergency chord and a timed release each restored direct input. The daemon
   resumed forwarding after unplugging and reconnecting the receiver, and udev
   reapplied read access to that interface. The temporary threshold was removed
-  after the test. Natural chatter, physical mouse forwarding, suspend/resume,
-  and recovery after killing the service remain to be verified.
+  after the test. After a later CachyOS suspend and resume, the installed
+  daemon reported `resume_from_suspend` with zero forwarded devices. Suspend while
+  actively forwarding was later fixed and verified in `0.1.0-3`.
+  The CachyOS kernel removed an isolated uinput device when its owner received
+  `SIGKILL`. The test emitted no input events.
+  Natural chatter, physical mouse forwarding, and recovery after killing the
+  service were later verified. See Remaining CachyOS acceptance.
 
   Mouse forwarding preserves motion and filters `REL_WHEEL` and
   `REL_WHEEL_HI_RES` together. Discovery excludes virtual input devices,
@@ -49,10 +54,10 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   filter thresholds, focused key capture, Windows settings import with
   warnings, diagnostics, and manual resume and release. The service can save
   per-user totals and a bounded CSV history across restarts. The desktop app
-  supports optional playback through PipeWire. Physical playback from a blocked
-  hardware event remains part of v1 acceptance testing.
+  supports optional playback through PipeWire. Playback from a blocked
+  hardware event was verified during v1 acceptance.
 
-- [x] **Implement automatic bypass.** The desktop agent matches running programs by executable and uses KWin reports over D-Bus for focused-app and fullscreen rules. The desktop status shows the matched rule. Live Plasma Wayland checks with a separate daemon verified that all three rules activate and clear, and that the daemon restores filtering after the agent exits unexpectedly. Physical forwarding during bypass remains part of v1 acceptance testing. X11/EWMH support is deferred. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
+- [x] **Implement automatic bypass.** The desktop agent matches running programs by executable and uses KWin reports over D-Bus for focused-app and fullscreen rules. The desktop status shows the matched rule. Live Plasma Wayland checks with a separate daemon verified that all three rules activate and clear, and that the daemon restores filtering after the agent exits unexpectedly. Physical forwarding during bypass was verified during v1 acceptance. X11/EWMH support is deferred. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
 - [x] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
   The daemon supports all seven shortcut actions. The desktop editor imports
   supported Windows bindings and accepts Linux evdev chords. Hold to block
@@ -60,14 +65,108 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   isolated agent verified start-hidden behavior, StatusNotifierItem
   registration and hide/show, window close with both close-to-tray settings,
   reopening via the launcher, and quit requesting device release. Physical
-  shortcut presses and a fresh graphical login remain part of acceptance.
+  shortcut presses and a fresh graphical login passed during acceptance.
 
-- [ ] **Package and verify v1.** Build an Arch `PKGBUILD` that installs the service user, the device-access rules, and both units. Run the upstream feature checklist on the test PC and verify that service stop and package removal restore direct keyboard and mouse input. Retain the upstream MIT notice for reused material.
+- [x] **Package and verify v1.** Build an Arch `PKGBUILD` that installs the service user, the device-access rules, and both units. Run the upstream feature checklist on the test PC and verify that service stop and package removal restore direct keyboard and mouse input. Retain the upstream MIT notice for reused material.
 
   The Arch package includes the daemon, system unit, dedicated account, udev
   access rules, and upstream license. Live installation on CachyOS verified
   that the dedicated account receives read/write access to uinput and read
   access to the sole enrolled keyboard interface. The updated Arch archive
   also includes the desktop executable, launcher, and XDG autostart entry.
-  Installing and removing that archive on the test PC and completing physical
-  acceptance checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
+  A temporary pacman root verified a fresh install, upgrade from `0.1.0-1`
+  with enrollment preserved, desktop entry validation, and removal with the
+  modified enrollment saved as `devices.toml.pacsave`. The isolated test
+  skipped host dependencies, hooks and scriptlets. The live upgrade on
+  CachyOS preserved the YUNZII enrollment. After the service restarted, the
+  packaged desktop app opened after reading settings and successfully
+  requested release on quit. The YUNZII typed normally with forwarding
+  active on `0.1.0-2`. Diagnostics recorded one H press blocked at 94 ms
+  under the 100 ms threshold. The cause of the second press is unknown.
+  The emergency shortcut released the YUNZII, and typing continued without
+  incrementing the daemon's stats.
+  Live removal on `0.1.0-3` and the remaining physical acceptance checks passed. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
+
+## Remaining CachyOS acceptance
+
+- [x] Upgrade to `0.1.0-2` and restart the service. Confirm the daemon starts
+  released, retains the YUNZII enrollment, and responds to the packaged
+  desktop controls.
+- [x] Keep an independent input path available. Check deliberate rapid key
+  presses and legitimate double letters, held modifiers and repeat, each
+  configured shortcut, and actual key forwarding during automatic bypass.
+  Verify diagnostics and optional sound from a blocked event. Save a
+  reproduction of natural chatter if it occurs.
+  With the YUNZII and Razer forwarding and a 100 ms global threshold, normal
+  typing of double letters, held Shift, Ctrl chords and key repeat all
+  behaved normally. Likely natural chatter occurred during ordinary typing:
+  the daemon blocked an F press 96 ms after the previous one
+  (`unix_ms` 1797005278760) and an L press after 78 ms (1797005321335).
+  Diagnostics recorded both. No raw evdev capture was taken.
+  Physical shortcut presses on the YUNZII passed for all seven actions:
+  toggle twice, disable, enable, temporary bypass and its end (deliberate
+  rapid H presses were blocked at 87–99 ms only outside the bypass),
+  show/hide (two `window_toggles`), and Right Ctrl hold to block. The
+  original settings were then restored.
+  With a temporary `bypass_programs = ["sleep"]` rule and the packaged desktop
+  app running, starting `sleep` turned filtering off. The YUNZII kept typing
+  through the daemon while the bypass was active. Filtering was restored
+  automatically after the process exited. The configured `chatter.wav` played
+  through the desktop app when the daemon blocked a physical H press.
+- [x] Enroll the physical mouse's relative interface and check motion, buttons,
+  scrolling and wheel reversals. Verify that its separate keyboard interfaces
+  remain available for direct input unless explicitly enrolled.
+  The Razer DeathAdder V2 relative interface (`1532:0084`,
+  `usb-0000:10:00.0-5.1/input0`) was enrolled alongside the preserved YUNZII
+  entry. udev granted the `chatter` account read access only to that node.
+  The mouse's keyboard-type and other interfaces received no ACL entry, so they
+  remain direct. With forwarding active and default settings, motion, left,
+  right, middle and both side buttons, and scrolling in both directions all
+  forwarded with nothing blocked. A temporary 150 ms threshold on
+  `BTN_MIDDLE` and `wheel_change` blocked 1 of 9 fast middle clicks at 149 ms
+  and 9 of 40 wheel reversals at 57–138 ms. Slow reversals passed. The
+  original settings were then restored and the devices released.
+- [x] With forwarding active, confirm suspend and resume, service stop, and
+  service termination by `SIGKILL` all restore direct input. After each test,
+  check that neither keyboard nor mouse has a stuck input.
+  With the YUNZII and Razer forwarding, `systemctl stop chatter.service`
+  restored direct keyboard and mouse input. In a second run, Left Shift was
+  held on the YUNZII while `systemctl kill -s SIGKILL` killed the service.
+  The unit ended `failed (Result: signal)`. After Shift was released, the
+  YUNZII typed lowercase, so no key stayed held. The mouse kept working.
+  The service restarted cleanly and released.
+  **Suspend failed.** During `systemctl suspend`, systemd killed the daemon
+  with `Watchdog timeout (limit 5s)` as tasks thawed. Kernel timestamps show
+  4.1 s of monotonic time from `PM: suspend entry` (28131.895) to `Restarting
+  tasks: Done` (28135.998), while user space was frozen. The daemon pings
+  every 2.5 s, so any ping more than about 0.9 s before the freeze expires
+  during device suspend and resume. This does not depend on forwarding; the
+  earlier idle suspend survived by timing. The unit has no `Restart=`, so the
+  daemon stays down until it is started manually.
+  `0.1.0-3` fixes this. The daemon holds a logind sleep delay lock. Before
+  sleep it releases the devices and raises the watchdog timeout, then closes
+  the lock. On wake it restores the 5 s timeout and takes a new lock. The unit
+  also gained `Restart=on-failure`. After the live upgrade, `systemd-inhibit
+  --list` showed the daemon's delay lock. A suspend while forwarding then
+  spent 3.6 s of monotonic time in device suspend and resume. The daemon kept
+  its PID with no watchdog kill, reported `resume_from_suspend`, and held a
+  new lock. Keyboard and mouse input worked directly after wake, and
+  forwarding worked again after `resume`.
+- [x] Verify desktop autostart at a fresh Plasma Wayland login. Remove the
+  package and verify direct keyboard and mouse input, service shutdown, and
+  revocation of the daemon's device ACLs.
+  After enabling `chatter.service` and rebooting into `0.1.0-3`, the service
+  started at boot and held its sleep delay lock. At Plasma Wayland login, XDG
+  autostart launched `chatter-desktop --autostart` and its window agent. The
+  daemon was released with reason `seat_changed`, because the login changed
+  the active seat session after the boot-time start. The daemon's ACL entries
+  were limited to `/dev/uinput` (rw) and the two enrolled interfaces (r).
+  With the YUNZII and Razer forwarding, `pacman -R chatter-daemon` stopped and
+  disabled the service and removed the unit, saving the two-device
+  enrollment as `devices.toml.pacsave`. Afterwards the keyboard typed
+  directly. There was no daemon process, `/run/chatter`, sleep lock, or
+  `Chatter filtered input` device, and no input node kept a `chatter` ACL
+  entry. The running desktop app stayed open, since package scriptlets do not
+  stop user-session processes. Reinstalling `0.1.0-3` and restoring the
+  `.pacsave` brought back both enrolled devices, the three expected ACL
+  entries and the sleep lock.
