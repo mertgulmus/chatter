@@ -45,12 +45,15 @@ and **Save Chatter Log as CSV** retains up to 5,000 blocked events. Both are
 daemon-wide settings and are off by default. The daemon saves activity
 collected while each option is enabled
 under `/var/lib/chatter/diagnostics/<uid>/` as `stats.json` or `chatter_log.csv`.
-Disabling an option stops new writes and keeps the existing file. The
+Disabling an option stops collecting new activity for that file. Pending saves
+can finish and the existing file is kept. The
 Chatter Log tab shows the newest 64 events. The daemon checkpoints changed
 files every five seconds and flushes them on a clean stop.
 
-For sound, put a WAV file at `${XDG_CONFIG_HOME:-$HOME/.config}/chatter/chatter.wav`
-and restart the desktop app. Playback uses `pw-play` from Arch's
+Sound is off by default, even if a WAV file is already present. Put a WAV file
+at `${XDG_CONFIG_HOME:-$HOME/.config}/chatter/chatter.wav`, enable **Play Sound
+When Chatter Is Blocked** in **Other Settings**, and choose **Save Settings**.
+Playback uses `pw-play` from Arch's
 `pipewire-audio` package and plays once for a burst received in a single update.
 [PipeWire playback manual](https://man.archlinux.org/man/pw-cat.1.en)
 
@@ -94,7 +97,15 @@ show/hide shortcut. To quit with the tray icon hidden, run
 The Arch package starts the agent at graphical login through XDG Autostart.
 Enable **Start Hidden at Login** to launch with the controls closed. To disable
 login startup, disable Keyboard Chatter Blocker in the desktop's Autostart
-settings. The daemon still requires an explicit **Resume** after startup.
+settings.
+
+**Start Forwarding When the App Starts** is on by default. A new agent
+requests forwarding once the daemon is ready and retries transient failures.
+Starting a second copy only shows the existing window. After **Release**, an
+emergency release, or a device error, use **Resume** to start forwarding again.
+Restarting the daemon while the agent is already running also requires **Resume**.
+Quitting the agent while forwarding releases devices until the next app start.
+The filter's enabled switch is independent of forwarding.
 [Desktop Application Autostart Specification](https://specifications.freedesktop.org/autostart/latest/)
 
 ## Physical forwarding probe
@@ -153,7 +164,8 @@ Install the resulting package using `pacman -U`. The package provides the
 daemon, desktop launcher and login entry, systemd system unit, dedicated
 `chatter` account configuration, udev rules, and an empty enrollment file. The daemon starts released, and
 the default enrollment grants no access to physical input nodes.
-After upgrading an existing installation, run `sudo systemctl restart chatter.service`
+Quit the desktop agent with `chatter-desktop --quit` before upgrading an existing
+installation. After the upgrade, run `sudo systemctl restart chatter.service`
 to load the new daemon before opening the updated desktop app.
 
 Create a root-managed `/etc/chatter/devices.toml` using the identity values
@@ -202,7 +214,9 @@ chatter-daemon control release
 chatter filtering independently. The daemon starts released, including after
 a restart. It releases all enrolled devices on the emergency chord from an
 enrolled keyboard, a seat change, before system sleep, or a relay error that
-makes continued forwarding unsafe. While armed, it waits for an enrolled
+makes continued forwarding unsafe. On wake or cancelled sleep it resumes only
+if it was armed before sleep and no release or seat change intervened.
+While armed, it waits for an enrolled
 interface that disconnects and reconnects. If a node appears before its udev
 permissions, `status` reports `awaiting_permissions` while the daemon retries.
 Diagnostics include per-input counts and the last 64 blocked events for the

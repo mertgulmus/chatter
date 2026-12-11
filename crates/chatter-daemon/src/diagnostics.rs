@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,9 +28,13 @@ pub struct History {
     directory: Option<PathBuf>,
     stats: Option<io::Result<Saved<Totals>>>,
     log: Option<io::Result<Saved<Log>>>,
+    save_stats: bool,
+    save_log: bool,
+    writer: Option<JoinHandle<io::Result<()>>>,
     flush_error: Option<String>,
 }
 
+#[derive(Clone)]
 struct Saved<T> {
     path: PathBuf,
     data: T,
@@ -74,6 +79,8 @@ impl<T: Default> Saved<T> {
 
 impl History {
     pub fn switch_session(&mut self, state: &Path, uid: Option<u32>, settings: &SettingsFile) {
+        // The service releases all devices before changing seats.
+        let _ = self.flush();
         self.session = Diagnostics::default();
         self.stats = None;
         self.log = None;
@@ -86,20 +93,20 @@ impl History {
         let Some(directory) = &self.directory else {
             return;
         };
+        // Keep loaded data until seat change. Re-enabling during a checkpoint
+        // must not reload an older file or collect events from the disabled span.
+        self.save_stats = settings.save_stats;
+        self.save_log = settings.save_chatter_log;
         if settings.save_stats {
             self.stats.get_or_insert_with(|| {
                 Saved::open(directory.join("stats.json"), |text| {
                     Ok(serde_json::from_str(text)?)
                 })
             });
-        } else {
-            self.stats = None;
         }
         if settings.save_chatter_log {
             self.log
                 .get_or_insert_with(|| Saved::open(directory.join("chatter_log.csv"), parse_csv));
-        } else {
-            self.log = None;
         }
     }
 
@@ -114,7 +121,7 @@ impl History {
             Input::VerticalWheel => String::from("wheel_change"),
         };
         increment(&mut self.session.counts, &name, decision);
-        if let Some(Ok(stats)) = &mut self.stats {
+        if let (true, Some(Ok(stats))) = (self.save_stats, &mut self.stats) {
             increment(&mut stats.data, &name, decision);
             stats.dirty = true;
         }
@@ -132,7 +139,7 @@ impl History {
                     .unwrap_or(u64::MAX),
             };
             push_bounded(&mut self.session.recent, event.clone(), MAX_RECENT);
-            if let Some(Ok(log)) = &mut self.log {
+            if let (true, Some(Ok(log))) = (self.save_log, &mut self.log) {
                 push_bounded(&mut log.data, event, MAX_CSV_ROWS);
                 log.dirty = true;
             }
@@ -140,13 +147,21 @@ impl History {
     }
 
     pub fn snapshot(&self) -> Diagnostics {
-        let stats = self.stats.as_ref().and_then(|saved| saved.as_ref().ok());
-        let log = self.log.as_ref().and_then(|saved| saved.as_ref().ok());
+        let stats = self
+            .stats
+            .as_ref()
+            .filter(|_| self.save_stats)
+            .and_then(|saved| saved.as_ref().ok());
+        let log = self
+            .log
+            .as_ref()
+            .filter(|_| self.save_log)
+            .and_then(|saved| saved.as_ref().ok());
         let mut errors = Vec::new();
-        if let Some(Err(error)) = &self.stats {
+        if let (true, Some(Err(error))) = (self.save_stats, &self.stats) {
             errors.push(format!("Could not load saved stats: {error}"));
         }
-        if let Some(Err(error)) = &self.log {
+        if let (true, Some(Err(error))) = (self.save_log, &self.log) {
             errors.push(format!("Could not load saved chatter log: {error}"));
         }
         if let Some(error) = &self.flush_error {
@@ -170,16 +185,81 @@ impl History {
         }
     }
 
+    // At most one immutable snapshot is being written. New observations
+    // accumulate in the live history and are included in the next checkpoint.
+    pub fn checkpoint(&mut self) {
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| !writer.is_finished())
+        {
+            return;
+        }
+        let _ = self.finish_write();
+        let stats = self
+            .stats
+            .as_mut()
+            .and_then(|s| s.as_mut().ok())
+            .filter(|s| s.dirty);
+        let log = self
+            .log
+            .as_mut()
+            .and_then(|s| s.as_mut().ok())
+            .filter(|s| s.dirty);
+        if stats.is_none() && log.is_none() {
+            return;
+        }
+        let mut totals = stats.as_deref().cloned();
+        let mut events = log.as_deref().cloned();
+        let writer = thread::Builder::new()
+            .name("diagnostics".into())
+            .spawn(move || {
+                let counts = totals
+                    .as_mut()
+                    .map_or(Ok(()), |s| s.flush(|data| Ok(serde_json::to_vec(data)?)));
+                let csv = events.as_mut().map_or(Ok(()), |s| s.flush(serialize_csv));
+                counts.and(csv)
+            });
+        match writer {
+            Ok(handle) => {
+                self.writer = Some(handle);
+                if let Some(stats) = stats {
+                    stats.dirty = false;
+                }
+                if let Some(log) = log {
+                    log.dirty = false;
+                }
+            }
+            Err(error) => self.flush_error = Some(error.to_string()),
+        }
+    }
+
+    // Only wait synchronously after releasing the input devices.
     pub fn flush(&mut self) -> io::Result<()> {
-        let stats = match &mut self.stats {
-            Some(Ok(stats)) => stats.flush(|counts| Ok(serde_json::to_vec(counts)?)),
-            _ => Ok(()),
+        let _ = self.finish_write();
+        self.checkpoint();
+        self.finish_write()?;
+        match &self.flush_error {
+            Some(error) => Err(io::Error::other(error.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn finish_write(&mut self) -> io::Result<()> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
         };
-        let log = match &mut self.log {
-            Some(Ok(log)) => log.flush(serialize_csv),
-            _ => Ok(()),
-        };
-        let result = stats.and(log);
+        let result = writer
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("diagnostics writer panicked")));
+        if result.is_err() {
+            if let Some(Ok(stats)) = &mut self.stats {
+                stats.dirty = true;
+            }
+            if let Some(Ok(log)) = &mut self.log {
+                log.dirty = true;
+            }
+        }
         let error = result
             .as_ref()
             .err()
@@ -277,6 +357,27 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    #[test]
+    fn checkpoints_preserve_changes_while_writer_is_busy() {
+        let state = tempfile::tempdir().unwrap();
+        let mut history = History::default();
+        let mut settings = SettingsFile::default();
+        settings.save_stats = true;
+        history.switch_session(state.path(), Some(1000), &settings);
+        let input = Input::VerticalWheel;
+        history.observe(input, Decision::Forward);
+        history.checkpoint();
+        settings.save_stats = false;
+        history.configure(&settings);
+        history.observe(input, Decision::Forward);
+        settings.save_stats = true;
+        history.configure(&settings);
+        history.observe(input, Decision::Forward);
+        history.flush().unwrap();
+        history.switch_session(state.path(), Some(1000), &settings);
+        assert_eq!(history.snapshot().counts["wheel_change"].forwarded, 2);
+    }
 
     #[test]
     fn saves_only_opted_in_activity_and_restores_it_for_the_same_user() {

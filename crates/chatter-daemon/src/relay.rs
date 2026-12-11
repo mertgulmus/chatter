@@ -104,40 +104,63 @@ impl Relay {
         mut control: impl FnMut(Option<InputEvent>) -> Option<InputPolicy>,
         mut observe: impl FnMut(Input, Decision),
     ) -> io::Result<RelayOutcome> {
-        let events = match self.source.fetch_events() {
-            Ok(events) => events,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Ok(RelayOutcome::Continue);
-            }
-            Err(error) => return Err(error),
-        };
-        for event in events {
-            if emergency_pressed(event, &mut self.physical_down) {
-                return Ok(RelayOutcome::Emergency);
-            }
-            if !self.frame.push(event)? {
-                continue;
-            }
-            let timestamp = event
-                .timestamp()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default();
-            self.frame.filter_into(
-                &mut self.filter,
-                timestamp,
-                &mut self.forwarded,
-                &mut control,
-                &mut observe,
-            );
-            if !self.forwarded.is_empty() {
-                for &event in &self.forwarded {
-                    track_key(event, &mut self.forwarded_down);
+        drain_batches(|| {
+            let events = match self.source.fetch_events() {
+                Ok(events) => events,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(Batch::Empty);
                 }
-                self.output.emit(&self.forwarded)?;
+                Err(error) => return Err(error),
+            };
+            for event in events {
+                if emergency_pressed(event, &mut self.physical_down) {
+                    return Ok(Batch::Emergency);
+                }
+                if !self.frame.push(event)? {
+                    continue;
+                }
+                let timestamp = event
+                    .timestamp()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                self.frame.filter_into(
+                    &mut self.filter,
+                    timestamp,
+                    &mut self.forwarded,
+                    &mut control,
+                    &mut observe,
+                );
+                if !self.forwarded.is_empty() {
+                    for &event in &self.forwarded {
+                        track_key(event, &mut self.forwarded_down);
+                    }
+                    self.output.emit(&self.forwarded)?;
+                }
             }
-        }
-        Ok(RelayOutcome::Continue)
+            Ok(Batch::Processed)
+        })
     }
+}
+
+// Limit work per device so a continuous stream cannot starve the keyboard,
+// control socket, or watchdog. Readable descriptors wake the next poll immediately.
+const MAX_BATCHES: usize = 16;
+
+enum Batch {
+    Empty,
+    Processed,
+    Emergency,
+}
+
+fn drain_batches(mut read: impl FnMut() -> io::Result<Batch>) -> io::Result<RelayOutcome> {
+    for _ in 0..MAX_BATCHES {
+        match read()? {
+            Batch::Empty => break,
+            Batch::Emergency => return Ok(RelayOutcome::Emergency),
+            Batch::Processed => {}
+        }
+    }
+    Ok(RelayOutcome::Continue)
 }
 
 impl Drop for Relay {
@@ -180,6 +203,34 @@ fn track_key(event: InputEvent, down: &mut HashSet<KeyCode>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drains_bursts_but_yields_under_continuous_input() {
+        let mut burst = [Batch::Processed, Batch::Processed, Batch::Empty].into_iter();
+        assert_eq!(
+            drain_batches(|| Ok(burst.next().unwrap())).unwrap(),
+            RelayOutcome::Continue
+        );
+        assert!(burst.next().is_none());
+
+        let mut reads = 0;
+        drain_batches(|| {
+            reads += 1;
+            assert!(reads <= MAX_BATCHES);
+            Ok(Batch::Processed)
+        })
+        .unwrap();
+        assert_eq!(reads, MAX_BATCHES);
+    }
+
+    #[test]
+    fn emergency_stops_the_drain_immediately() {
+        let mut burst = [Batch::Processed, Batch::Emergency].into_iter();
+        assert_eq!(
+            drain_batches(|| Ok(burst.next().unwrap())).unwrap(),
+            RelayOutcome::Emergency
+        );
+    }
 
     #[test]
     fn emergency_triggers_only_on_the_complete_chord() {

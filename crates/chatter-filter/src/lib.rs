@@ -126,6 +126,7 @@ impl Filter {
 
     /// Keep pairing in-flight events even when the blocker is turned off.
     pub fn set_settings(&mut self, settings: Settings) {
+        self.set_enabled(settings.enabled);
         self.settings = settings;
     }
 
@@ -134,6 +135,16 @@ impl Filter {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled && !self.settings.enabled {
+            // Keep held keys paired, but start a new timing window after bypass.
+            self.buttons.retain(|_, state| {
+                state.timing = Timing::default();
+                state.held.is_some()
+            });
+            self.last_pressed = None;
+            self.wheel_timing = Timing::default();
+            self.wheel_direction = None;
+        }
         self.settings.enabled = enabled;
     }
 
@@ -177,7 +188,9 @@ impl Filter {
             Action::Release => match state.held.take() {
                 Some(Held::Suppressed) => Decision::Suppress,
                 _ => {
-                    state.timing.release = Some(at);
+                    if state.timing.press.is_some() {
+                        state.timing.release = Some(at);
+                    }
                     Decision::Forward
                 }
             },

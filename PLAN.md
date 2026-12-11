@@ -4,6 +4,35 @@ Target feature parity with FreneticLLC/KeyboardChatterBlocker in v1. The first h
 
 Use a privileged Rust daemon to grab selected input devices through `evdev` and forward accepted events through `uinput`. Keep the GPUI configuration and diagnostics app unprivileged, in a user-session agent that also supplies session data the daemon cannot see. [Linux uinput docs](https://www.kernel.org/doc/html/latest/input/uinput.html) · [GPUI Linux docs](https://gpui.rs/docs/platforms/linux/)
 
+## Release candidate 0.1.0-4
+
+The completed v1 checklist below records acceptance through `0.1.0-3`.
+The new package changes startup and wake behavior, drains input bursts,
+tracks shortcut releases across edits, resets timing after bypass, moves
+diagnostic checkpoints off the input thread and makes sound opt-in.
+
+- [x] Upgrade from `0.1.0-3`, preserve enrollment and settings, restart the
+  service and verify the desktop agent starts forwarding.
+  The live upgrade preserved the enrollment file byte for byte (one keyboard).
+  The restarted daemon reported `startup` and zero forwarding devices. Launching
+  the new agent with `--autostart` brought forwarding to one with filtering
+  enabled, a 100 ms threshold, a 5 s watchdog and a sleep inhibitor. Sound
+  stayed disabled in settings with the existing WAV file present.
+  All 36 tests passed including the isolated uinput test. An isolated agent
+  retried a failed startup request, then stopped retrying on success. A mock
+  player verified sound switching. A supervised test daemon with a nonexistent
+  selector preserved manual release across startup requests.
+- [ ] Check fresh Plasma login with automatic forwarding enabled and disabled.
+- [ ] Suspend while forwarding and verify automatic recovery on wake. Repeat
+  after manual and emergency release and verify devices stay released.
+- [ ] Verify sustained high-rate mouse motion alongside keyboard input on an
+  enrolled mouse. Check for queue overflow or unexpected release.
+- [ ] Clear bindings while holding the block key, release it, restore the
+  binding and confirm normal typing and emergency release.
+- [ ] Check silence with an existing WAV file, then enable sound, verify a
+  blocked event plays it, and disable it again.
+- [ ] Tag and publish after hardware acceptance.
+
 ## Architecture
 
 - **System daemon** (privileged): device grab, filter, `uinput` forwarding, hotplug, all shortcuts including hold-to-block, and the emergency release.
@@ -40,7 +69,7 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   The CachyOS kernel removed an isolated uinput device when its owner received
   `SIGKILL`. The test emitted no input events.
   Natural chatter, physical mouse forwarding, and recovery after killing the
-  service were later verified. See Remaining CachyOS acceptance.
+  service were later verified. See CachyOS acceptance through 0.1.0-3.
 
   Mouse forwarding preserves motion and filters `REL_WHEEL` and
   `REL_WHEEL_HI_RES` together. Discovery excludes virtual input devices,
@@ -87,7 +116,7 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   incrementing the daemon's stats.
   Live removal on `0.1.0-3` and the remaining physical acceptance checks passed. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
 
-## Remaining CachyOS acceptance
+## CachyOS acceptance through 0.1.0-3
 
 - [x] Upgrade to `0.1.0-2` and restart the service. Confirm the daemon starts
   released, retains the YUNZII enrollment, and responds to the packaged

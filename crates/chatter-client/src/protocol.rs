@@ -31,7 +31,9 @@ pub enum Request {
         reason: Option<BypassReason>,
     },
     Resume,
+    ResumeAtStartup,
     Release,
+    AgentQuit,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -40,16 +40,30 @@ unique bus name and sends the matching rule to the daemon through the existing
 seat-authorized socket. The daemon checks the rule against saved settings and
 expires reports after three seconds without renewal. Bypass changes the
 effective filter while the relay keeps forwarding and preserves press/release
-pairing and the emergency chord.
+pairing and the emergency chord. Re-enabling the filter starts a fresh timing
+window for buttons and wheel reversals, including presses held across bypass.
+
+The service polls forwarding descriptors with a 5 ms timeout. Each device
+can drain up to 16 batches per turn before other devices, IPC and the watchdog
+run. The daemon tracks physical keys even with no configured shortcuts.
+
+Opt-in diagnostics are checkpointed every five seconds. At most one background
+writer serializes and atomically replaces snapshots. New events accumulate in
+memory during a write. Disabled outputs stop receiving events, and the cache
+stays available until seat change. The daemon releases devices before waiting
+for pending writes on session changes and shutdown. Settings changes still use
+synchronous atomic writes.
 
 ## Forwarding probe
 
 The foreground probe operates on one selected node. The probe has a
 kernel-delivered deadline, a fixed Left Ctrl + Left Alt + Esc release chord,
 and signal handling for clean shutdown. The persistent service uses the same
-relay with a systemd watchdog. It starts released and requires an explicit
-resume from the active session before grabbing. An emergency release leaves
-all enrolled devices ungrabbed until the user resumes forwarding.
+relay with a systemd watchdog. It starts released. A newly launched agent
+requests forwarding by default and retries failed requests every three seconds.
+The daemon checks the setting and release reason on each startup request.
+A manual release, emergency chord or device error requires an explicit resume.
+Normal agent quit records a separate reason so the next launch can resume.
 
 The kernel keeps advancing the monotonic clock while it suspends and resumes
 devices with user space frozen. On the test PC this took 4.1 s, enough to
@@ -58,7 +72,9 @@ On `PrepareForSleep` it releases the devices, raises the watchdog timeout to
 30 minutes so hibernation also fits, refuses resume, and only then closes the
 lock. When logind reports wake-up, it restores the 5 s timeout and takes a
 new lock. A jump of boot time past monotonic time also restores the timeout,
-in case the wake-up signal is lost. The unit restarts on failure, and a
+in case the wake-up signal is lost. Wake or cancellation restores forwarding
+only if it was armed before sleep. A seat change or client release cancels
+that intent. The unit restarts on failure, and a
 restarted daemon starts released.
 
 
@@ -76,7 +92,8 @@ emergency release available.
 The agent owns the StatusNotifierItem and the session D-Bus control name.
 It starts the GPUI window in a child process because GPUI stops its Linux
 event loop when the last window closes. The agent continues handling bypass
-and sound while the window is closed. A second launcher invocation asks the
+and optional sound while the window is closed. Playback defaults to off.
+A second launcher invocation asks the
 existing agent to show the window. A pipe lets the agent close the child and
 ensures the child exits when the agent goes away. The XDG login entry starts
 the agent in the graphical session.

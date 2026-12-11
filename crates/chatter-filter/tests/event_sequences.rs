@@ -253,3 +253,39 @@ fn hold_block_preserves_releases_and_discards_the_rest_of_a_blocked_press() {
         );
     }
 }
+
+#[test]
+fn bypass_does_not_seed_keyboard_or_wheel_timing() {
+    for mode in [MeasureFrom::Press, MeasureFrom::Release] {
+        let mut settings = enabled();
+        settings.measure_from = mode;
+        settings.overrides.insert(Input::VerticalWheel, ms(100));
+        let mut filter = Filter::new(settings.clone());
+        filter.set_enabled(false);
+        check(
+            &mut filter,
+            [
+                (0, key(L, Press), Forward),
+                (10, key(L, Release), Forward),
+                (20, key(LEFT_SHIFT, Press), Forward),
+                (30, Event::VerticalScroll(Direction::Positive), Forward),
+            ],
+        );
+        filter.set_settings(settings);
+        check(
+            &mut filter,
+            [
+                (40, key(LEFT_SHIFT, Release), Forward),
+                (50, key(LEFT_SHIFT, Press), Forward),
+                (60, Event::VerticalScroll(Direction::Negative), Forward),
+                (80, key(L, Press), Forward),
+                (81, key(L, Release), Forward),
+                (
+                    90,
+                    key(L, Press),
+                    chatter(if mode == MeasureFrom::Press { 10 } else { 9 }),
+                ),
+            ],
+        );
+    }
+}

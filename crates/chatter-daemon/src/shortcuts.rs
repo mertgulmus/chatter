@@ -34,7 +34,7 @@ impl Shortcuts {
     }
 
     pub fn event(&mut self, device: usize, event: InputEvent, enabled: &mut bool) -> bool {
-        if self.bindings.is_empty() || event.event_type() != EventType::KEY {
+        if event.event_type() != EventType::KEY {
             return false;
         }
         let code = KeyCode(event.code());
@@ -75,6 +75,21 @@ impl Shortcuts {
 mod tests {
     use super::*;
     use chatter_client::shortcuts::compile;
+
+    #[test]
+    fn release_is_tracked_while_bindings_are_empty() {
+        let mut shortcuts = Shortcuts::default();
+        let mut enabled = true;
+        let hold = compile(&[(Shortcut::HoldToBlock, "KEY_RIGHTCTRL".into())].into()).unwrap();
+        shortcuts.bindings = hold.clone();
+        let ctrl = |value| InputEvent::new(EventType::KEY.0, KeyCode::KEY_RIGHTCTRL.0, value);
+        shortcuts.event(0, ctrl(1), &mut enabled);
+        assert!(shortcuts.blocking());
+        shortcuts.bindings.clear();
+        shortcuts.event(0, ctrl(0), &mut enabled);
+        shortcuts.bindings = hold;
+        assert!(!shortcuts.blocking());
+    }
 
     #[test]
     fn chords_track_both_devices_and_ignore_repeat() {

@@ -42,6 +42,7 @@ pub struct SettingsFile {
     pub bypass_fullscreen: bool,
     pub bypass_only_on_focus: bool,
     pub bypass_programs: Vec<String>,
+    pub play_chatter_sound: bool,
     pub save_stats: bool,
     pub save_chatter_log: bool,
     pub thresholds_ms: BTreeMap<String, u32>,
@@ -64,6 +65,7 @@ impl Default for SettingsFile {
             bypass_fullscreen: false,
             bypass_only_on_focus: false,
             bypass_programs: Vec::new(),
+            play_chatter_sound: false,
             save_stats: false,
             save_chatter_log: false,
             thresholds_ms: BTreeMap::new(),
@@ -312,6 +314,19 @@ fn millis(ms: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_requires_explicit_opt_in_even_for_existing_settings() {
+        assert!(!SettingsFile::default().play_chatter_sound);
+        let mut settings = SettingsFile::from_toml("version = 1\nenabled = true").unwrap();
+        assert!(!settings.play_chatter_sound);
+        settings.play_chatter_sound = true;
+        assert!(
+            SettingsFile::from_toml(&settings.serialize().unwrap())
+                .unwrap()
+                .play_chatter_sound
+        );
+    }
 
     #[test]
     fn imports_filter_settings_and_reports_unmapped_entries() {

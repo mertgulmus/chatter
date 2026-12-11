@@ -497,6 +497,19 @@ impl Desktop {
                             })),
                     )
                     .child(
+                        Checkbox::new("play-chatter-sound")
+                            .debug_selector(|| "play-chatter-sound".into())
+                            .label("Play Sound When Chatter Is Blocked")
+                            .checked(draft.is_some_and(|draft| draft.play_chatter_sound))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                if let Some(draft) = &mut view.draft {
+                                    draft.play_chatter_sound = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Checkbox::new("save-stats")
                             .debug_selector(|| "save-stats".into())
                             .label("Save Stats Across Restarts")

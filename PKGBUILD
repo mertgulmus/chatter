@@ -1,6 +1,6 @@
 pkgname=chatter-daemon
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc='Keyboard and mouse chatter filtering service and desktop controls'
 arch=('x86_64')
 license=('MIT')

@@ -1,5 +1,6 @@
 use std::{
     io,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use chatter_client::{
     shortcuts,
 };
 use chatter_filter::{Button, Input, Settings};
+use nix::poll::{poll, PollFd, PollFlags};
 use serde_json::{json, Value};
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
@@ -116,7 +118,9 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         if offset.saturating_sub(sleep_offset) > Duration::from_millis(100) {
             // Devices were reset while asleep, so reopen them before resuming.
             state.resume_after_sleep |= state.armed;
-            state.release("resume_from_suspend");
+            if state.armed || state.resume_after_sleep {
+                state.release("resume_from_suspend");
+            }
             state.set_bypass(None);
             state.sleeping = false;
             watchdog.set_timeout(None)?;
@@ -151,7 +155,6 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
             state.release("seat_changed");
             state.set_bypass(None);
             server.clear();
-            let _ = state.diagnostics.flush();
             state.diagnostics.switch_session(
                 &state_directory,
                 session.as_ref().map(|session| session.uid),
@@ -177,10 +180,10 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         })?;
         watchdog.tick()?;
         if Instant::now() >= next_save {
-            let _ = state.diagnostics.flush();
+            state.diagnostics.checkpoint();
             next_save = Instant::now() + SAVE_INTERVAL;
         }
-        thread::sleep(Duration::from_millis(if state.armed { 5 } else { 20 }));
+        state.wait_for_input()?;
     }
     state.release("shutdown");
     state.diagnostics.flush()
@@ -259,6 +262,28 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn wait_for_input(&self) -> io::Result<()> {
+        if !self.armed {
+            thread::sleep(Duration::from_millis(20));
+            return Ok(());
+        }
+        let mut fds: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Some(Node::Forwarding(relay)) => {
+                    Some(PollFd::new(relay.source().as_fd(), PollFlags::POLLIN))
+                }
+                _ => None,
+            })
+            .collect();
+        // Keep the existing upper bound for IPC, pending grabs and sleep events.
+        match poll(&mut fds, 5u16) {
+            Ok(_) | Err(nix::errno::Errno::EINTR) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn step_devices(&mut self) -> io::Result<()> {
@@ -377,7 +402,7 @@ impl State {
                 if self.settings_file.save_stats != settings.save_stats
                     || self.settings_file.save_chatter_log != settings.save_chatter_log
                 {
-                    let _ = self.diagnostics.flush();
+                    self.diagnostics.checkpoint();
                 }
                 self.save_settings(&settings)?;
                 self.diagnostics.configure(&settings);
@@ -404,7 +429,16 @@ impl State {
                 self.set_bypass(reason);
                 Ok(Value::Null)
             }
-            Request::Resume => {
+            Request::ResumeAtStartup
+                if self.armed
+                    || !self.settings_file.resume_at_login
+                    || !supervised
+                    || self.nodes.is_empty()
+                    || !allows_startup(self.release_reason) =>
+            {
+                Ok(Value::Null)
+            }
+            Request::Resume | Request::ResumeAtStartup => {
                 if !supervised {
                     return Err(io::Error::other("grabbing requires the systemd watchdog"));
                 }
@@ -415,6 +449,13 @@ impl State {
                     return Err(invalid("no devices are enrolled"));
                 }
                 self.arm();
+                Ok(Value::Null)
+            }
+            Request::AgentQuit => {
+                if self.armed || self.resume_after_sleep {
+                    self.resume_after_sleep = false;
+                    self.release("agent_quit");
+                }
                 Ok(Value::Null)
             }
             Request::Release => {
@@ -458,6 +499,28 @@ fn matches_bypass_rule(settings: &SettingsFile, reason: &BypassReason) -> bool {
         }
         BypassReason::Running { executable } => {
             !settings.bypass_only_on_focus && settings.bypass_programs.contains(executable)
+        }
+    }
+}
+
+fn allows_startup(reason: &str) -> bool {
+    matches!(
+        reason,
+        "startup" | "seat_changed" | "agent_quit" | "resume_from_suspend" | "prepare_for_sleep"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_retries_respect_explicit_releases() {
+        for reason in ["emergency_chord", "client_request", "device_error"] {
+            assert!(!allows_startup(reason));
+        }
+        for reason in ["startup", "seat_changed", "agent_quit"] {
+            assert!(allows_startup(reason));
         }
     }
 }

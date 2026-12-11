@@ -651,7 +651,9 @@ mod tests {
                         Value::Null
                     }
                     Request::Diagnostics => json!(Diagnostics::default()),
-                    Request::SetBypass { .. } => Value::Null,
+                    Request::SetBypass { .. } | Request::AgentQuit | Request::ResumeAtStartup => {
+                        Value::Null
+                    }
                 };
                 stream
                     .get_mut()
@@ -705,10 +707,10 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        for checkbox in ["save-stats", "save-chatter-log"] {
+        for checkbox in ["play-chatter-sound", "save-stats", "save-chatter-log"] {
             let bounds = cx
                 .debug_bounds(checkbox)
-                .expect("Persistence checkbox is visible");
+                .expect("Settings checkbox is visible");
             cx.simulate_click(bounds.center(), Modifiers::none());
             cx.run_until_parked();
         }
@@ -722,6 +724,7 @@ mod tests {
         assert_eq!(settings.global_threshold_ms, 125);
         assert_eq!(settings.thresholds_ms.get("KEY_H"), Some(&83));
         assert_eq!(settings.bypass_programs, ["konsole", "/opt/game/game-bin"]);
+        assert!(settings.play_chatter_sound);
         assert!(settings.save_stats);
         assert!(settings.save_chatter_log);
 

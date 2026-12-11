@@ -122,7 +122,7 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
     }
 
     let _bypass = bypass::Agent::start(socket.clone());
-    let mut sound = ChatterSound::new();
+    let mut sound = None;
     let mut blocked = None;
     let mut last_toggle = None;
     let mut tray = None::<ksni::blocking::Handle<TrayIcon>>;
@@ -131,7 +131,7 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
     let mut show = matches!(mode, Launch::Manual);
     let mut awaiting_settings = matches!(mode, Launch::Autostart);
     // The daemon starts released and may come up after the agent at login.
-    let mut awaiting_resume = true;
+    let mut next_resume = Some(Instant::now());
     let mut close_to_tray = true;
     let mut hide_tray_icon = false;
     let mut next_poll = Instant::now();
@@ -167,20 +167,21 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
             if let Ok(settings) = protocol::settings(&socket) {
+                if settings.play_chatter_sound {
+                    sound.get_or_insert_with(ChatterSound::new);
+                } else {
+                    sound = None;
+                }
                 close_to_tray = settings.close_to_tray;
                 hide_tray_icon = settings.hide_tray_icon;
                 if awaiting_settings {
                     show = !settings.start_hidden;
                     awaiting_settings = false;
                 }
-                if awaiting_resume {
-                    awaiting_resume = false;
-                    let armed = protocol::status(&socket).is_ok_and(|status| status.armed);
-                    if settings.resume_at_login && !armed {
-                        if let Err(error) = protocol::request(&socket, Request::Resume) {
-                            eprintln!("chatter-desktop: unable to start forwarding: {error}");
-                        }
-                    }
+                if next_resume.is_some_and(|at| Instant::now() >= at) {
+                    next_resume = retry_startup(settings.resume_at_login, || {
+                        protocol::request(&socket, Request::ResumeAtStartup).map(|_| ())
+                    });
                 }
             }
             if hide_tray_icon {
@@ -205,15 +206,19 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
                 }
             }
             last_toggle = toggles;
-            let current = protocol::diagnostics(&socket)
-                .ok()
-                .map(|diagnostics| diagnostics.live_blocked);
-            sound.update(
-                current
-                    .zip(blocked)
-                    .is_some_and(|(now, previous)| now > previous),
-            );
-            blocked = current;
+            if let Some(sound) = sound.as_mut() {
+                let current = protocol::diagnostics(&socket)
+                    .ok()
+                    .map(|diagnostics| diagnostics.live_blocked);
+                sound.update(
+                    current
+                        .zip(blocked)
+                        .is_some_and(|(now, previous)| now > previous),
+                );
+                blocked = current;
+            } else {
+                blocked = None;
+            }
         }
 
         match receive.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
@@ -246,10 +251,32 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
     if let Some(tray) = tray {
         tray.shutdown().wait();
     }
-    if let Err(error) = protocol::request(&socket, Request::Release) {
+    if let Err(error) = protocol::request(&socket, Request::AgentQuit) {
         if error.kind() != io::ErrorKind::NotFound {
             eprintln!("chatter-desktop: unable to release forwarding on quit: {error}");
         }
     }
     Ok(())
+}
+
+fn retry_startup(enabled: bool, resume: impl FnOnce() -> io::Result<()>) -> Option<Instant> {
+    if enabled {
+        if let Err(error) = resume() {
+            eprintln!("chatter-desktop: unable to start forwarding, retrying in 3s: {error}");
+            return Some(Instant::now() + Duration::from_secs(3));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_only_failed_startup_requests() {
+        assert!(retry_startup(true, || Err(io::Error::other("busy"))).is_some());
+        assert!(retry_startup(true, || Ok(())).is_none());
+        assert!(retry_startup(false, || panic!("disabled")).is_none());
+    }
 }
