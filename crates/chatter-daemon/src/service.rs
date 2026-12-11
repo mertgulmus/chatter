@@ -56,6 +56,8 @@ struct State {
     bypass: Option<(BypassReason, Instant)>,
     armed: bool,
     sleeping: bool,
+    /// Forwarding was armed when sleep began and resumes on wake.
+    resume_after_sleep: bool,
     release_reason: &'static str,
     awaiting_permissions: bool,
     next_discovery: Instant,
@@ -91,6 +93,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         bypass: None,
         armed: false,
         sleeping: false,
+        resume_after_sleep: false,
         release_reason: "startup",
         awaiting_permissions: false,
         next_discovery: Instant::now(),
@@ -111,10 +114,13 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
     while !stop.load(Ordering::Relaxed) {
         let offset = boot_time()?.saturating_sub(monotonic_start.elapsed());
         if offset.saturating_sub(sleep_offset) > Duration::from_millis(100) {
+            // Devices were reset while asleep, so reopen them before resuming.
+            state.resume_after_sleep |= state.armed;
             state.release("resume_from_suspend");
             state.set_bypass(None);
             state.sleeping = false;
             watchdog.set_timeout(None)?;
+            state.wake();
         }
         sleep_offset = offset;
 
@@ -122,6 +128,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
             match event {
                 SleepEvent::Preparing(lock) => {
                     if state.armed {
+                        state.resume_after_sleep = true;
                         state.release("prepare_for_sleep");
                     }
                     state.set_bypass(None);
@@ -133,12 +140,14 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
                 SleepEvent::Resumed => {
                     state.sleeping = false;
                     watchdog.set_timeout(None)?;
+                    state.wake();
                 }
             }
         }
 
         let session = systemd::active_session();
         if active != session {
+            state.resume_after_sleep = false;
             state.release("seat_changed");
             state.set_bypass(None);
             server.clear();
@@ -198,6 +207,18 @@ impl State {
         self.bypass = reason.map(|reason| (reason, Instant::now() + BYPASS_TIMEOUT));
         if self.bypass.is_some() != was_bypassed {
             self.refresh_filter();
+        }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+        self.next_discovery = Instant::now();
+    }
+
+    /// Resumes forwarding that sleep interrupted.
+    fn wake(&mut self) {
+        if std::mem::take(&mut self.resume_after_sleep) && !self.armed {
+            self.arm();
         }
     }
 
@@ -393,11 +414,11 @@ impl State {
                 if self.nodes.is_empty() {
                     return Err(invalid("no devices are enrolled"));
                 }
-                self.armed = true;
-                self.next_discovery = Instant::now();
+                self.arm();
                 Ok(Value::Null)
             }
             Request::Release => {
+                self.resume_after_sleep = false;
                 self.release("client_request");
                 Ok(Value::Null)
             }

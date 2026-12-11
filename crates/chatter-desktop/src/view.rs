@@ -558,9 +558,12 @@ impl Desktop {
                         div().flex().flex_col().gap_1()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Desktop"))
                             .children([
+                                ("resume-at-login", "Start Forwarding When the App Starts",
+                                    draft.is_some_and(|draft| draft.resume_at_login),
+                                    (|settings: &mut SettingsFile, value| settings.resume_at_login = value) as fn(&mut SettingsFile, bool)),
                                 ("start-hidden", "Start Hidden at Login",
                                     draft.is_some_and(|draft| draft.start_hidden),
-                                    (|settings: &mut SettingsFile, value| settings.start_hidden = value) as fn(&mut SettingsFile, bool)),
+                                    |settings: &mut SettingsFile, value| settings.start_hidden = value),
                                 ("close-to-tray", "Keep Running When Window Closes",
                                     draft.is_some_and(|draft| draft.close_to_tray),
                                     |settings: &mut SettingsFile, value| settings.close_to_tray = value),

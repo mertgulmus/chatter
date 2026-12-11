@@ -130,6 +130,8 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
     let mut window = None::<Child>;
     let mut show = matches!(mode, Launch::Manual);
     let mut awaiting_settings = matches!(mode, Launch::Autostart);
+    // The daemon starts released and may come up after the agent at login.
+    let mut awaiting_resume = true;
     let mut close_to_tray = true;
     let mut hide_tray_icon = false;
     let mut next_poll = Instant::now();
@@ -170,6 +172,15 @@ pub fn run(socket: PathBuf, mode: Launch) -> Result<(), Box<dyn Error>> {
                 if awaiting_settings {
                     show = !settings.start_hidden;
                     awaiting_settings = false;
+                }
+                if awaiting_resume {
+                    awaiting_resume = false;
+                    let armed = protocol::status(&socket).is_ok_and(|status| status.armed);
+                    if settings.resume_at_login && !armed {
+                        if let Err(error) = protocol::request(&socket, Request::Resume) {
+                            eprintln!("chatter-desktop: unable to start forwarding: {error}");
+                        }
+                    }
                 }
             }
             if hide_tray_icon {
