@@ -10,25 +10,27 @@ use chatter_filter::{Button, Input, MeasureFrom, Settings};
 use evdev::KeyCode;
 use serde::{Deserialize, Serialize};
 
-use crate::{frame::MOUSE_BUTTONS, ipc::MAX_SETTINGS};
+use crate::protocol::MAX_SETTINGS;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub const MOUSE_BUTTONS: std::ops::RangeInclusive<u16> = KeyCode::BTN_LEFT.0..=KeyCode::BTN_TASK.0;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Timing {
+pub enum Timing {
     #[default]
     Press,
     Release,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsFile {
     version: u8,
-    enabled: bool,
-    global_threshold_ms: u32,
-    minimum_chatter_ms: u32,
-    measure_from: Timing,
-    other_key_resets_timeout: bool,
+    pub enabled: bool,
+    pub global_threshold_ms: u32,
+    pub minimum_chatter_ms: u32,
+    pub measure_from: Timing,
+    pub other_key_resets_timeout: bool,
     start_hidden: bool,
     hide_tray_icon: bool,
     bypass_fullscreen: bool,
@@ -36,7 +38,7 @@ pub struct SettingsFile {
     bypass_programs: Vec<String>,
     save_stats: bool,
     save_chatter_log: bool,
-    thresholds_ms: BTreeMap<String, u32>,
+    pub thresholds_ms: BTreeMap<String, u32>,
 }
 
 impl Default for SettingsFile {
@@ -92,21 +94,7 @@ impl SettingsFile {
             ..Settings::default()
         };
         for (name, threshold) in &self.thresholds_ms {
-            let input = match name.as_str() {
-                "wheel_change" => Input::VerticalWheel,
-                name => {
-                    let key = name
-                        .parse::<KeyCode>()
-                        .map_err(|_| invalid(format!("unknown input {name:?}")))?;
-                    if MOUSE_BUTTONS.contains(&key.0) {
-                        Input::Button(Button::Mouse(key.0))
-                    } else if name.starts_with("KEY_") && key != KeyCode::KEY_RESERVED {
-                        Input::Button(Button::Key(key.0))
-                    } else {
-                        return Err(invalid(format!("unsupported button {name:?}")));
-                    }
-                }
-            };
+            let input = parse_input_name(name)?;
             if settings
                 .overrides
                 .insert(input, millis(*threshold))
@@ -176,6 +164,22 @@ impl SettingsFile {
             _ => return Err("unknown setting"),
         }
         Ok(())
+    }
+}
+
+pub fn parse_input_name(name: &str) -> io::Result<Input> {
+    if name == "wheel_change" {
+        return Ok(Input::VerticalWheel);
+    }
+    let key = name
+        .parse::<KeyCode>()
+        .map_err(|_| invalid(format!("unknown input {name:?}")))?;
+    if MOUSE_BUTTONS.contains(&key.0) {
+        Ok(Input::Button(Button::Mouse(key.0)))
+    } else if name.starts_with("KEY_") && key != KeyCode::KEY_RESERVED {
+        Ok(Input::Button(Button::Key(key.0)))
+    } else {
+        Err(invalid(format!("unsupported button {name:?}")))
     }
 }
 

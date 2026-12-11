@@ -6,73 +6,14 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+use chatter_client::protocol::{decode_request, encode, Reply, Request, MAX_MESSAGE, TIMEOUT};
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const MAX_SETTINGS: usize = 32 * 1024;
-const MAX_MESSAGE: usize = 128 * 1024;
 const MAX_CLIENTS: usize = 8;
-const TIMEOUT: Duration = Duration::from_secs(2);
-const VERSION: u16 = 1;
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request {
-    Status,
-    Settings,
-    Apply { toml: String },
-    Diagnostics,
-    Resume,
-    Release,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    version: u16,
-    request: Request,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-enum Reply {
-    Ok { data: Value },
-    Error { message: String },
-}
-
-pub fn request(path: &Path, request: Request) -> io::Result<Value> {
-    let mut socket = UnixStream::connect(path)?;
-    socket.set_read_timeout(Some(TIMEOUT))?;
-    socket.set_write_timeout(Some(TIMEOUT))?;
-    socket.write_all(&encode(&Envelope {
-        version: VERSION,
-        request,
-    })?)?;
-    let mut bytes = Vec::new();
-    socket
-        .take((MAX_MESSAGE + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_MESSAGE || bytes.last() != Some(&b'\n') {
-        return Err(io::Error::other("invalid service response"));
-    }
-    match serde_json::from_slice(&bytes)? {
-        Reply::Ok { data } => Ok(data),
-        Reply::Error { message } => Err(io::Error::other(message)),
-    }
-}
-
-fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(message)?;
-    bytes.push(b'\n');
-    if bytes.len() > MAX_MESSAGE {
-        return Err(io::Error::other("IPC message is too large"));
-    }
-    Ok(bytes)
-}
 
 pub struct Server {
     listener: UnixListener,
@@ -195,17 +136,10 @@ impl Client {
     }
 }
 
-fn decode_request(bytes: &[u8]) -> io::Result<Request> {
-    let envelope: Envelope = serde_json::from_slice(bytes)?;
-    if envelope.version != VERSION {
-        return Err(io::Error::other("unsupported IPC protocol version"));
-    }
-    Ok(envelope.request)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chatter_client::protocol::{Envelope, VERSION};
     use serde_json::json;
 
     #[test]

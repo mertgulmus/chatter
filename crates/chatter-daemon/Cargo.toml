@@ -6,6 +6,7 @@ license = "MIT"
 description = "Linux evdev/uinput forwarding for Keyboard Chatter Blocker"
 
 [dependencies]
+chatter-client = { path = "../chatter-client" }
 chatter-filter = { path = "../chatter-filter" }
 clap = { version = "4.5", features = ["derive"] }
 evdev = "0.13.2"

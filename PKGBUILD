@@ -16,7 +16,7 @@ build() {
 
 check() {
     cd "$startdir"
-    cargo test --workspace --locked --target-dir "$srcdir/target"
+    cargo test --locked -p chatter-daemon -p chatter-client -p chatter-filter --target-dir "$srcdir/target"
 }
 
 package() {

@@ -1,5 +1,4 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -11,9 +10,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use chatter_client::{
+    protocol::{Blocked, Diagnostics, Request, Status, MAX_SETTINGS},
+    settings::{invalid, read_config, SettingsFile},
+};
 use chatter_filter::{Button, Decision, Input, Settings};
 use evdev::KeyCode;
-use serde::Serialize;
 use serde_json::{json, Value};
 use signal_hook::{
     consts::signal::{SIGINT, SIGTERM},
@@ -23,10 +25,9 @@ use signal_hook::{
 use crate::{
     device::Device,
     enrollment::Enrollment,
-    ipc::{Request, Server, MAX_SETTINGS},
+    ipc::Server,
     probe::{boot_time, disconnected},
     relay::{PendingRelay, Relay, RelayOutcome},
-    settings::{invalid, read_config, SettingsFile},
     systemd::{self, Watchdog},
 };
 
@@ -169,7 +170,9 @@ impl State {
                     Err(error) => Err(error),
                 },
                 Node::Forwarding(mut relay) => {
-                    match relay.step(|input, decision| self.diagnostics.observe(input, decision)) {
+                    match relay
+                        .step(|input, decision| observe(&mut self.diagnostics, input, decision))
+                    {
                         Ok(RelayOutcome::Continue) => Ok(Node::Forwarding(relay)),
                         Ok(RelayOutcome::Emergency) => {
                             drop(relay);
@@ -191,15 +194,19 @@ impl State {
 
     fn handle(&mut self, request: Request, supervised: bool) -> io::Result<Value> {
         match request {
-            Request::Status => Ok(json!({
-                "armed": self.armed,
-                "enrolled": self.nodes.len(),
-                "forwarding": self.nodes.iter().filter(|node| matches!(node, Some(Node::Forwarding(_)))).count(),
-                "filter_enabled": self.filter.enabled,
-                "release_reason": (!self.armed).then_some(self.release_reason),
-                "watchdog": supervised,
-                "awaiting_permissions": self.awaiting_permissions,
-            })),
+            Request::Status => Ok(serde_json::to_value(Status {
+                armed: self.armed,
+                enrolled: self.nodes.len(),
+                forwarding: self
+                    .nodes
+                    .iter()
+                    .filter(|node| matches!(node, Some(Node::Forwarding(_))))
+                    .count(),
+                filter_enabled: self.filter.enabled,
+                release_reason: (!self.armed).then(|| self.release_reason.to_owned()),
+                watchdog: supervised,
+                awaiting_permissions: self.awaiting_permissions,
+            })?),
             Request::Settings => Ok(json!(self.settings_file.serialize()?)),
             Request::Apply { toml } => {
                 if toml.len() > MAX_SETTINGS {
@@ -258,56 +265,35 @@ impl State {
     }
 }
 
-#[derive(Default, Serialize)]
-struct Diagnostics {
-    counts: BTreeMap<String, Counts>,
-    recent: VecDeque<Blocked>,
-}
-
-#[derive(Default, Serialize)]
-struct Counts {
-    forwarded: u64,
-    blocked: u64,
-}
-
-#[derive(Serialize)]
-struct Blocked {
-    input: String,
-    elapsed_us: u64,
-    unix_ms: u64,
-}
-
-impl Diagnostics {
-    fn observe(&mut self, input: Input, decision: Decision) {
-        if decision == Decision::Suppress {
-            return;
+fn observe(diagnostics: &mut Diagnostics, input: Input, decision: Decision) {
+    if decision == Decision::Suppress {
+        return;
+    }
+    let name = match input {
+        Input::Button(Button::Key(code) | Button::Mouse(code)) => {
+            format!("{:?}", KeyCode(code))
         }
-        let name = match input {
-            Input::Button(Button::Key(code) | Button::Mouse(code)) => {
-                format!("{:?}", KeyCode(code))
+        Input::VerticalWheel => String::from("wheel_change"),
+    };
+    let counts = diagnostics.counts.entry(name.clone()).or_default();
+    match decision {
+        Decision::Forward => counts.forwarded = counts.forwarded.saturating_add(1),
+        Decision::Chatter { elapsed } => {
+            counts.blocked = counts.blocked.saturating_add(1);
+            if diagnostics.recent.len() == MAX_RECENT {
+                diagnostics.recent.pop_front();
             }
-            Input::VerticalWheel => String::from("wheel_change"),
-        };
-        let counts = self.counts.entry(name.clone()).or_default();
-        match decision {
-            Decision::Forward => counts.forwarded = counts.forwarded.saturating_add(1),
-            Decision::Chatter { elapsed } => {
-                counts.blocked = counts.blocked.saturating_add(1);
-                if self.recent.len() == MAX_RECENT {
-                    self.recent.pop_front();
-                }
-                self.recent.push_back(Blocked {
-                    input: name,
-                    elapsed_us: elapsed.as_micros().try_into().unwrap_or(u64::MAX),
-                    unix_ms: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis()
-                        .try_into()
-                        .unwrap_or(u64::MAX),
-                });
-            }
-            Decision::Suppress => {}
+            diagnostics.recent.push_back(Blocked {
+                input: name,
+                elapsed_us: elapsed.as_micros().try_into().unwrap_or(u64::MAX),
+                unix_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX),
+            });
         }
+        Decision::Suppress => {}
     }
 }

@@ -1,0 +1,627 @@
+mod view;
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use chatter_client::{
+    protocol::{self, Diagnostics, Request, Status, SOCKET_PATH},
+    settings::{parse_input_name, read_config, SettingsFile},
+};
+use gpui::{
+    px, size, App, AppContext, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
+    PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
+};
+use gpui_component::{input::InputState, Root, Theme, ThemeMode};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+struct Snapshot {
+    status: Status,
+    diagnostics: Diagnostics,
+    settings: SettingsFile,
+}
+
+impl Snapshot {
+    fn fetch(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            status: protocol::status(path)?,
+            diagnostics: protocol::diagnostics(path)?,
+            settings: protocol::settings(path)?,
+        })
+    }
+}
+
+enum Operation {
+    Request(Request),
+    Save {
+        base: SettingsFile,
+        draft: SettingsFile,
+    },
+}
+
+impl Operation {
+    fn execute(self, path: &Path) -> io::Result<Snapshot> {
+        let request = match self {
+            Self::Request(Request::Settings) => return Snapshot::fetch(path),
+            Self::Request(request) => request,
+            Self::Save { base, draft } => {
+                if protocol::settings(path)? != base {
+                    return Err(io::Error::other(
+                        "Settings changed in another client. Reload before saving.",
+                    ));
+                }
+                Request::Apply {
+                    toml: draft.serialize()?,
+                }
+            }
+        };
+        protocol::request(path, request)?;
+        Snapshot::fetch(path)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Tab {
+    Log,
+    Stats,
+    Keys,
+    Other,
+    About,
+}
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Log => "Chatter Log",
+            Self::Stats => "Stats",
+            Self::Keys => "Configure Keys",
+            Self::Other => "Other Settings",
+            Self::About => "About",
+        }
+    }
+}
+
+struct Desktop {
+    socket: PathBuf,
+    focus: FocusHandle,
+    snapshot: Option<Snapshot>,
+    base: Option<SettingsFile>,
+    draft: Option<SettingsFile>,
+    global: Entity<InputState>,
+    minimum: Entity<InputState>,
+    input_name: Entity<InputState>,
+    overrides: Vec<(String, Entity<InputState>)>,
+    capturing: bool,
+    warnings: Vec<String>,
+    tab: Tab,
+    log_scroll: ScrollHandle,
+    connection_error: Option<String>,
+    feedback: Option<Result<&'static str, String>>,
+    busy: bool,
+    revision: usize,
+}
+
+impl Desktop {
+    fn new(socket: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            socket,
+            focus: cx.focus_handle(),
+            snapshot: None,
+            base: None,
+            draft: None,
+            global: millisecond_field("", window, cx),
+            minimum: millisecond_field("", window, cx),
+            input_name: cx.new(|cx| InputState::new(window, cx).placeholder("KEY_H")),
+            overrides: Vec::new(),
+            capturing: false,
+            warnings: Vec::new(),
+            tab: Tab::Log,
+            log_scroll: ScrollHandle::new(),
+            connection_error: None,
+            feedback: None,
+            busy: false,
+            revision: 0,
+        }
+    }
+
+    fn poll(&self, window: &Window, cx: &mut Context<Self>) {
+        let socket = self.socket.clone();
+        cx.spawn_in(window, async move |this, cx| loop {
+            let Ok(revision) = cx.update(|_, cx| {
+                this.read_with(cx, |view, _| (!view.busy).then_some(view.revision))
+            }) else {
+                break;
+            };
+            if let Ok(Some(revision)) = revision {
+                let path = socket.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { Snapshot::fetch(&path) })
+                    .await;
+                let update = cx.update(|window, cx| {
+                    this.update(cx, |view, cx| {
+                        if view.revision != revision || view.busy {
+                            return;
+                        }
+                        match result {
+                            Ok(snapshot) => view.accept_snapshot(snapshot, false, window, cx),
+                            Err(error) => {
+                                view.connection_error = Some(error.to_string());
+                                view.snapshot = None;
+                            }
+                        }
+                        cx.notify();
+                    })
+                });
+                if !matches!(update, Ok(Ok(()))) {
+                    break;
+                }
+            } else if revision.is_err() {
+                break;
+            }
+            cx.background_executor().timer(POLL_INTERVAL).await;
+        })
+        .detach();
+    }
+
+    fn accept_snapshot(
+        &mut self,
+        snapshot: Snapshot,
+        replace_draft: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.base.is_none() || replace_draft {
+            self.base = Some(snapshot.settings.clone());
+            self.warnings.clear();
+            self.set_draft(snapshot.settings.clone(), window, cx);
+        }
+        let follow_log = self.tab == Tab::Log
+            && self.log_scroll.max_offset().height + self.log_scroll.offset().y <= px(2.);
+        let next_event = snapshot
+            .diagnostics
+            .recent
+            .back()
+            .map(|event| event.unix_ms);
+        let last_event = self
+            .snapshot
+            .as_ref()
+            .and_then(|current| current.diagnostics.recent.back().map(|event| event.unix_ms));
+        if follow_log && next_event != last_event {
+            self.log_scroll.scroll_to_bottom();
+        }
+        self.connection_error = None;
+        self.snapshot = Some(snapshot);
+    }
+
+    fn set_draft(&mut self, draft: SettingsFile, window: &mut Window, cx: &mut Context<Self>) {
+        set_value(
+            &self.global,
+            draft.global_threshold_ms.to_string(),
+            window,
+            cx,
+        );
+        set_value(
+            &self.minimum,
+            draft.minimum_chatter_ms.to_string(),
+            window,
+            cx,
+        );
+        self.overrides = draft
+            .thresholds_ms
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    millisecond_field(value.to_string(), window, cx),
+                )
+            })
+            .collect();
+        set_value(&self.input_name, "", window, cx);
+        self.capturing = false;
+        self.draft = Some(draft);
+    }
+
+    fn run(&mut self, action: Operation, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let replacing = matches!(
+            action,
+            Operation::Save { .. } | Operation::Request(Request::Settings)
+        );
+        let feedback = match &action {
+            Operation::Save { .. } => "Settings saved.",
+            Operation::Request(Request::Settings) => "Settings reloaded.",
+            Operation::Request(Request::Resume) => "Forwarding requested.",
+            Operation::Request(Request::Release) => "Devices released.",
+            _ => "Done.",
+        };
+        self.busy = true;
+        self.revision = self.revision.wrapping_add(1);
+        self.feedback = None;
+        let path = self.socket.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { action.execute(&path) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |view, cx| {
+                    view.busy = false;
+                    view.feedback = Some(match result {
+                        Ok(snapshot) => {
+                            view.accept_snapshot(snapshot, replacing, window, cx);
+                            Ok(feedback)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    });
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(base), Some(mut draft)) = (self.base.clone(), self.draft.clone()) else {
+            return;
+        };
+        let collect = || -> io::Result<_> {
+            draft.global_threshold_ms = value_ms(&self.global, "Default keyboard threshold", cx)?;
+            draft.minimum_chatter_ms = value_ms(&self.minimum, "Minimum chatter time", cx)?;
+            draft.thresholds_ms = self
+                .overrides
+                .iter()
+                .map(|(name, input)| Ok((name.clone(), value_ms(input, name, cx)?)))
+                .collect::<io::Result<_>>()?;
+            draft.filter_settings()?;
+            Ok(draft)
+        };
+        match collect() {
+            Ok(draft) => self.run(Operation::Save { base, draft }, window, cx),
+            Err(error) => {
+                self.feedback = Some(Err(error.to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Windows config.txt".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match selection.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.feedback = Some(Err(error.to_string()));
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = path else { return };
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        read_config(&path).map(|text| SettingsFile::import_windows(&text))
+                    })
+                    .await;
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |view, cx| {
+                    view.feedback = Some(match result {
+                        Ok((draft, warnings)) => {
+                            view.set_draft(draft, window, cx);
+                            view.warnings = warnings;
+                            Ok("Import loaded. Save settings to apply it.")
+                        }
+                        Err(error) => Err(error.to_string()),
+                    });
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
+    fn add_override(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = parse_input_name(&name) {
+            self.feedback = Some(Err(error.to_string()));
+            cx.notify();
+            return;
+        }
+        if let Some((_, entry)) = self.overrides.iter().find(|(key, _)| *key == name) {
+            entry.update(cx, |field, cx| field.focus(window, cx));
+        } else {
+            let initial = if name.starts_with("KEY_") {
+                self.global.read(cx).value().to_string()
+            } else {
+                "0".into()
+            };
+            let entry = millisecond_field(initial, window, cx);
+            entry.update(cx, |field, cx| field.focus(window, cx));
+            self.overrides.push((name, entry));
+            self.overrides.sort_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        set_value(&self.input_name, "", window, cx);
+        self.capturing = false;
+        self.feedback = None;
+        cx.notify();
+    }
+
+    fn capture(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.capturing || self.busy || event.is_held {
+            return;
+        }
+        cx.stop_propagation();
+        if event.keystroke.key == "escape" {
+            self.capturing = false;
+            cx.notify();
+            return;
+        }
+        self.add_override(key_name(&event.keystroke.key), window, cx);
+    }
+}
+
+fn key_name(key: &str) -> String {
+    let code = match key {
+        "enter" | "return" => "enter",
+        "shift_l" => "leftshift",
+        "shift_r" => "rightshift",
+        "control_l" => "leftctrl",
+        "control_r" => "rightctrl",
+        "alt_l" => "leftalt",
+        "alt_r" => "rightalt",
+        "super_l" => "leftmeta",
+        "super_r" => "rightmeta",
+        "caps_lock" => "capslock",
+        "num_lock" => "numlock",
+        "scroll_lock" => "scrolllock",
+        "[" | "{" => "leftbrace",
+        "]" | "}" => "rightbrace",
+        "-" | "_" => "minus",
+        "=" | "+" => "equal",
+        ";" | ":" => "semicolon",
+        "'" | "\"" => "apostrophe",
+        "`" | "~" => "grave",
+        "\\" | "|" => "backslash",
+        "," | "<" => "comma",
+        "." | ">" => "dot",
+        "/" | "?" => "slash",
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        _ => key,
+    };
+    format!("KEY_{}", code.to_ascii_uppercase())
+}
+
+fn millisecond_field(
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let field = cx.new(|cx| {
+        InputState::new(window, cx)
+            .validate(|text, _| text.len() <= 10 && text.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    set_value(&field, value, window, cx);
+    field
+}
+
+fn set_value(
+    field: &Entity<InputState>,
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |field, cx| field.set_value(value, window, cx));
+}
+
+fn value_ms(field: &Entity<InputState>, name: &str, cx: &App) -> io::Result<u32> {
+    field
+        .read(cx)
+        .value()
+        .parse()
+        .map_err(|_| io::Error::other(format!("{name} needs a nonnegative millisecond value.")))
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let path = match args.next() {
+        None => PathBuf::from(SOCKET_PATH),
+        Some(flag) if flag == "--socket" => match (args.next(), args.next()) {
+            (Some(path), None) => PathBuf::from(path),
+            _ => usage(2),
+        },
+        Some(flag) if flag == "--help" || flag == "-h" => usage(0),
+        _ => usage(2),
+    };
+    Application::new()
+        .with_assets(gpui_component_assets::Assets)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(620.), px(480.)), cx);
+            let opened = cx.open_window(
+                WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Keyboard Chatter Blocker".into()),
+                        ..Default::default()
+                    }),
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(520.), px(415.))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_app_id("org.chatterblocker.Chatter");
+                    window.set_window_title("Keyboard Chatter Blocker");
+                    Theme::change(ThemeMode::Light, Some(window), cx);
+                    let desktop = cx.new(|cx| Desktop::new(path, window, cx));
+                    desktop.update(cx, |view, cx| view.poll(window, cx));
+                    cx.new(|cx| Root::new(desktop, window, cx))
+                },
+            );
+            match opened {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    eprintln!("chatter-desktop: {error}");
+                    std::process::exit(1);
+                }
+            }
+        });
+}
+
+fn usage(code: i32) -> ! {
+    println!("Usage: chatter-desktop [--socket PATH]");
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        sync::mpsc,
+        thread,
+    };
+
+    use chatter_client::protocol::{decode_request, encode, Reply};
+    use gpui::{Modifiers, TestAppContext};
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    #[gpui::test]
+    fn edits_thresholds_and_controls_forwarding(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("test.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (sent, received) = mpsc::channel();
+
+        let status = Status {
+            enrolled: 1,
+            watchdog: true,
+            ..Default::default()
+        };
+        let mut service_status = status.clone();
+        let service = thread::spawn(move || {
+            let mut settings = SettingsFile::default();
+            for stream in listener.incoming().take(13) {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut line = Vec::new();
+                stream.read_until(b'\n', &mut line).unwrap();
+                let data = match decode_request(&line).unwrap() {
+                    Request::Settings => json!(settings.serialize().unwrap()),
+                    Request::Apply { toml } => {
+                        settings = SettingsFile::from_toml(&toml).unwrap();
+                        sent.send(settings.clone()).unwrap();
+                        Value::Null
+                    }
+                    Request::Status => json!(service_status),
+                    Request::Resume => {
+                        service_status.armed = true;
+                        service_status.forwarding = 1;
+                        Value::Null
+                    }
+                    Request::Release => {
+                        service_status.armed = false;
+                        service_status.forwarding = 0;
+                        Value::Null
+                    }
+                    Request::Diagnostics => json!(Diagnostics::default()),
+                };
+                stream
+                    .get_mut()
+                    .write_all(&encode(&Reply::Ok { data }).unwrap())
+                    .unwrap();
+            }
+        });
+
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let desktop = cx.new(|cx| {
+                let mut view = Desktop::new(socket, window, cx);
+                view.accept_snapshot(
+                    Snapshot {
+                        status,
+                        diagnostics: Diagnostics::default(),
+                        settings: SettingsFile::default(),
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+                view.tab = Tab::Keys;
+                view
+            });
+            Root::new(desktop, window, cx)
+        });
+        let desktop =
+            cx.update(|_, cx| root.read(cx).view().clone().downcast::<Desktop>().unwrap());
+        cx.run_until_parked();
+
+        let add_key = cx
+            .debug_bounds("add-key")
+            .expect("Add Key button is visible");
+        cx.simulate_click(add_key.center(), Modifiers::none());
+        cx.simulate_keystrokes("h");
+        cx.update(|window, cx| {
+            desktop.update(cx, |view, cx| {
+                let (name, threshold) = view.overrides.first().expect("H was captured");
+                assert_eq!(name, "KEY_H");
+                assert!(!view.capturing);
+                set_value(threshold, "83", window, cx);
+                set_value(&view.global, "125", window, cx);
+            })
+        });
+
+        let save = cx
+            .debug_bounds("save-settings")
+            .expect("Save Settings button is visible");
+        cx.simulate_click(save.center(), Modifiers::none());
+        cx.run_until_parked();
+        let settings = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(settings.global_threshold_ms, 125);
+        assert_eq!(settings.thresholds_ms.get("KEY_H"), Some(&83));
+
+        for armed in [true, false] {
+            let toggle = cx
+                .debug_bounds("forwarding")
+                .expect("Forwarding button is visible");
+            cx.simulate_click(toggle.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(
+                    desktop.read(cx).snapshot.as_ref().unwrap().status.armed,
+                    armed
+                );
+            });
+        }
+        service.join().unwrap();
+    }
+}

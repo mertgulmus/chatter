@@ -6,16 +6,17 @@ mod ipc;
 mod probe;
 mod relay;
 mod service;
-mod settings;
 mod systemd;
 
 use std::{fs, io, path::PathBuf, process::ExitCode, time::Duration};
 
+use chatter_client::{
+    protocol::{self, Request, SOCKET_PATH},
+    settings::{self, SettingsFile, MOUSE_BUTTONS},
+};
 use chatter_filter::{Button, Input, Settings};
 use clap::{Parser, Subcommand};
 use device::{parse_hex, Device, Identity, Kind};
-use frame::MOUSE_BUTTONS;
-use settings::SettingsFile;
 
 #[derive(Parser)]
 #[command(about = "Linux keyboard and mouse chatter blocker")]
@@ -38,7 +39,7 @@ enum Command {
     },
     /// Run the watchdog-supervised daemon for explicitly enrolled devices.
     Serve {
-        #[arg(long, default_value = "/run/chatter/agent.sock")]
+        #[arg(long, default_value = SOCKET_PATH)]
         socket: PathBuf,
         #[arg(long, default_value = access::ENROLLMENT_PATH)]
         devices: PathBuf,
@@ -47,7 +48,7 @@ enum Command {
     },
     /// Control the daemon from the active local seat.
     Control {
-        #[arg(long, default_value = "/run/chatter/agent.sock")]
+        #[arg(long, default_value = SOCKET_PATH)]
         socket: PathBuf,
         #[command(subcommand)]
         command: Control,
@@ -144,7 +145,6 @@ fn run(command: Command) -> io::Result<()> {
             settings,
         } => service::run(&socket, &devices, settings),
         Command::Control { socket, command } => {
-            use ipc::Request;
             let request = match command {
                 Control::Status => Request::Status,
                 Control::Settings => Request::Settings,
@@ -155,7 +155,7 @@ fn run(command: Command) -> io::Result<()> {
                 Control::Resume => Request::Resume,
                 Control::Release => Request::Release,
             };
-            let response = ipc::request(&socket, request)?;
+            let response = protocol::request(&socket, request)?;
             match response {
                 serde_json::Value::Null => {}
                 serde_json::Value::String(text) => print!("{text}"),

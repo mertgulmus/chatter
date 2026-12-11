@@ -1,9 +1,8 @@
 use std::{io, time::Duration};
 
+use chatter_client::settings::MOUSE_BUTTONS;
 use chatter_filter::{Action, Button, Decision, Direction, Event, Filter, Input};
-use evdev::{EventType, InputEvent, KeyCode, MiscCode, RelativeAxisCode, SynchronizationCode};
-
-pub const MOUSE_BUTTONS: std::ops::RangeInclusive<u16> = KeyCode::BTN_LEFT.0..=KeyCode::BTN_TASK.0;
+use evdev::{EventType, InputEvent, MiscCode, RelativeAxisCode, SynchronizationCode};
 
 const MAX_FRAME_EVENTS: usize = 1024;
 
@@ -115,6 +114,7 @@ fn filter_key(
 mod tests {
     use super::*;
     use chatter_filter::{Input, Settings};
+    use evdev::KeyCode;
 
     fn key(value: i32) -> InputEvent {
         InputEvent::new(EventType::KEY.0, KeyCode::KEY_A.0, value)

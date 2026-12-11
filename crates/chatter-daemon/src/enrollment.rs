@@ -1,11 +1,9 @@
 use std::{io, path::Path};
 
+use chatter_client::settings::{invalid, read_config};
 use serde::Deserialize;
 
-use crate::{
-    device::{Device, Identity, Kind},
-    settings::{invalid, read_config},
-};
+use crate::device::{Device, Identity, Kind};
 
 const MAX_NODES: usize = 16;
 

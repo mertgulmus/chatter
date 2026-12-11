@@ -8,13 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chatter_client::settings::invalid;
 use exacl::{AclEntry, AclEntryKind, Perm};
 use nix::unistd::{geteuid, User};
 
 use crate::{
     device::{is_event_name, Device},
     enrollment::Enrollment,
-    settings::invalid,
 };
 
 const ACCOUNT: &str = "chatter";

@@ -1,7 +1,8 @@
 # Keyboard Chatter Blocker for Linux
 
 The Rust workspace contains the chatter filter, a bounded foreground probe,
-and a systemd-supervised daemon with a CLI for the active desktop user. See
+and a systemd-supervised daemon with CLI and GPUI controls for the active
+desktop user. See
 [PLAN.md](PLAN.md) for v1 status and [DESIGN.md](DESIGN.md) for the service and
 session agent design.
 
@@ -18,6 +19,26 @@ cargo test -p chatter-daemon --locked created_uinput_device -- --ignored
 
 The last test uses `/dev/uinput` to create and remove an isolated virtual node.
 It emits no input events and needs write access to `/dev/uinput`.
+
+## Desktop controls
+
+With the daemon running, launch the GPUI app from the repository root.
+
+```sh
+cargo run --locked -p chatter-desktop
+```
+
+The window follows the original app's compact layout. **Chatter Log** shows
+blocked presses and their timing. **Stats** shows per-input counts and rates.
+In **Configure Keys**, use **Add Key** to capture an input or enter an evdev
+name such as `KEY_H`, `BTN_LEFT`, or `wheel_change`. Keyboard capture follows
+the desktop layout. Use the evdev name for a specific physical key when that
+differs from the layout's symbol.
+
+Choose **Save Settings** to apply changes. **Other Settings** includes timing
+options and the Windows `config.txt` import, which lists entries that need
+manual mapping before you save. **Resume** and **Release** control forwarding
+independently of the filter settings. [Original app and screenshots](https://github.com/FreneticLLC/KeyboardChatterBlocker#screenshots)
 
 ## Physical forwarding probe
 

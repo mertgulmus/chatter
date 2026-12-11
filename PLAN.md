@@ -45,7 +45,10 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   The TOML settings format and `import-windows` command are available. The probe
   can report blocked-event timing and per-input totals. The local control
   protocol supports reading and applying settings, fetching diagnostics, and
-  arming or releasing the enrolled devices. The GPUI app is pending.
+  arming or releasing the enrolled devices. The GPUI window supports editing
+  filter thresholds, focused key capture, Windows settings import with
+  warnings, diagnostics, and manual resume and release. Persistent CSV logs,
+  persistent totals, and optional sound are pending.
 
 - [ ] **Implement automatic bypass.** Match running programs by executable in the agent. Use a KWin script for focused-app and fullscreen rules, reporting to the agent over D-Bus. Defer X11/EWMH support. Show the active bypass reason in the UI. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
 - [ ] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
@@ -54,5 +57,5 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   The Arch package includes the daemon, system unit, dedicated account, udev
   access rules, and upstream license. Live installation on CachyOS verified
   that the dedicated account receives read/write access to uinput and read
-  access to the sole enrolled keyboard interface. The graphical session agent
-  and live package removal checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)
+  access to the sole enrolled keyboard interface. Packaging the graphical
+  session agent and live package removal checks are pending. [Upstream license](https://github.com/FreneticLLC/KeyboardChatterBlocker/blob/master/LICENSE.txt)

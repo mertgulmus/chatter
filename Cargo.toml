@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/chatter-filter", "crates/chatter-daemon"]
+members = ["crates/chatter-filter", "crates/chatter-client", "crates/chatter-daemon", "crates/chatter-desktop"]
 resolver = "2"
+
+[patch.crates-io]
+# GPUI 0.2.2 pulls xattr 0.2 through zed-async-tar. Use ENODATA on Linux.
+xattr = { path = "third_party/xattr" }

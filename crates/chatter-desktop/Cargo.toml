@@ -1,0 +1,17 @@
+[package]
+name = "chatter-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+chatter-client = { path = "../chatter-client" }
+chrono = "0.4"
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+gpui-component-assets = "0.5.1"
+
+[dev-dependencies]
+gpui = { version = "0.2.2", features = ["test-support"] }
+tempfile = "3"
+serde_json = "1"
