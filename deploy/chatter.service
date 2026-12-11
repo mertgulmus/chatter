@@ -1,0 +1,23 @@
+[Unit]
+Description=Keyboard Chatter Blocker
+After=systemd-logind.service
+Wants=systemd-logind.service
+
+[Service]
+Type=notify
+User=chatter
+Group=chatter
+ExecStart=/usr/bin/chatter-daemon serve
+WatchdogSec=5s
+WatchdogSignal=SIGKILL
+TimeoutStopSec=5s
+RuntimeDirectory=chatter
+StateDirectory=chatter
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

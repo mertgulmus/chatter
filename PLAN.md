@@ -32,12 +32,18 @@ Parity covers keyboard and mouse filtering, tuning, diagnostics, shortcuts, auto
   The foreground probe is implemented for keyboard and relative mouse nodes.
   CachyOS discovery, frame tests, and an isolated uinput create/remove test
   passed. The [physical acceptance procedure](README.md#physical-forwarding-probe)
-  remains pending.
+  remains pending. The persistent daemon reuses the probe relay with explicit
+  enrollment, hotplug rediscovery, and systemd watchdog supervision.
 
-  Then add mouse forwarding, preserving pointer movement and high-resolution scrolling; filter `REL_WHEEL` and `REL_WHEEL_HI_RES` together so libinput never sees mismatched values. Translate "Exclude Injected" into a device-source policy: virtual devices are not grabbed by default, so software-injected input passes through unfiltered. Document which synthetic sources it can identify. [Linux input events](https://www.kernel.org/doc/html/latest/input/event-codes.html)
+  Mouse forwarding preserves motion and filters `REL_WHEEL` and
+  `REL_WHEEL_HI_RES` together. Discovery excludes virtual input devices,
+  including uinput devices. See [DESIGN.md](DESIGN.md) for the limits of this
+  policy. [Linux input events](https://www.kernel.org/doc/html/latest/input/event-codes.html)
 - [ ] **Build the GPUI controls and diagnostics.** Implement press-to-add key capture, editable thresholds, blocked-event timing, per-key statistics, opt-in persistent CSV logs and stats, and optional `chatter.wav` playback. Import portable settings from Windows `config.txt` into the Linux settings file and report entries that need manual mapping.
   The TOML settings format and `import-windows` command are available. The probe
-  can report blocked-event timing and per-input totals.
+  can report blocked-event timing and per-input totals. The local control
+  protocol supports reading and applying settings, fetching diagnostics, and
+  arming or releasing the enrolled devices. The GPUI app is pending.
 
 - [ ] **Implement automatic bypass.** Match running programs by executable in the agent. Use a KWin script for focused-app and fullscreen rules, reporting to the agent over D-Bus. Defer X11/EWMH support. Show the active bypass reason in the UI. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/) · [X11 EWMH specification](https://specifications.freedesktop.org/wm/latest-single/)
 - [ ] **Add shortcuts, tray, and login startup.** Handle all shortcuts in the daemon, since it already sees every key: toggle, enable, disable, temporary enable and disable, show or hide, and hold-to-block. This trades away configuring them in KDE's shortcut settings. Implement the tray as a StatusNotifierItem with a crate such as `ksni`, and check early that the GPUI agent can keep running with no window open. Reproduce start hidden, close to tray, hide tray icon, and quit. Start the daemon as a systemd system unit and the agent through XDG autostart or a systemd user unit. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)

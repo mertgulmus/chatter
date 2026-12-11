@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Deserialize;
+
 use evdev::{
     raw_stream::RawDevice, uinput::VirtualDevice, EventType, KeyCode, RelativeAxisCode,
     UinputAbsSetup,
@@ -12,7 +14,8 @@ use evdev::{
 
 const OUTPUT_NAME: &str = "Chatter filtered input";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     pub vendor: u16,
     pub product: u16,
@@ -139,7 +142,8 @@ pub fn open_node(path: &Path) -> io::Result<RawDevice> {
     RawDevice::from_fd(OwnedFd::from(file))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Keyboard,
     Mouse,

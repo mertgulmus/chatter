@@ -1,7 +1,11 @@
 mod device;
 mod frame;
+mod ipc;
 mod probe;
+mod relay;
+mod service;
 mod settings;
+mod systemd;
 
 use std::{fs, io, path::PathBuf, process::ExitCode, time::Duration};
 
@@ -12,7 +16,7 @@ use frame::MOUSE_BUTTONS;
 use settings::SettingsFile;
 
 #[derive(Parser)]
-#[command(about = "Foreground Linux input forwarding probe")]
+#[command(about = "Linux keyboard and mouse chatter blocker")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -24,6 +28,22 @@ enum Command {
     List,
     /// Convert a Windows config.txt and print Linux settings as TOML.
     ImportWindows { path: PathBuf },
+    /// Run the watchdog-supervised daemon for explicitly enrolled devices.
+    Serve {
+        #[arg(long, default_value = "/run/chatter/agent.sock")]
+        socket: PathBuf,
+        #[arg(long, default_value = "/etc/chatter/devices.toml")]
+        devices: PathBuf,
+        #[arg(long, default_value = "/var/lib/chatter/settings.toml")]
+        settings: PathBuf,
+    },
+    /// Control the daemon from the active local seat.
+    Control {
+        #[arg(long, default_value = "/run/chatter/agent.sock")]
+        socket: PathBuf,
+        #[command(subcommand)]
+        command: Control,
+    },
     /// Forward and filter a single selected input node for a bounded time.
     Probe {
         #[arg(long, value_parser = parse_hex)]
@@ -63,6 +83,16 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum Control {
+    Status,
+    Settings,
+    Apply { path: PathBuf },
+    Diagnostics,
+    Resume,
+    Release,
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
@@ -97,6 +127,31 @@ fn run(command: Command) -> io::Result<()> {
                 eprintln!("{diagnostic}");
             }
             print!("{}", settings.serialize()?);
+            Ok(())
+        }
+        Command::Serve {
+            socket,
+            devices,
+            settings,
+        } => service::run(&socket, &devices, settings),
+        Command::Control { socket, command } => {
+            use ipc::Request;
+            let request = match command {
+                Control::Status => Request::Status,
+                Control::Settings => Request::Settings,
+                Control::Apply { path } => Request::Apply {
+                    toml: service::read_config(&path)?,
+                },
+                Control::Diagnostics => Request::Diagnostics,
+                Control::Resume => Request::Resume,
+                Control::Release => Request::Release,
+            };
+            let response = ipc::request(&socket, request)?;
+            match response {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(text) => print!("{text}"),
+                value => println!("{}", serde_json::to_string_pretty(&value)?),
+            }
             Ok(())
         }
         Command::Probe {

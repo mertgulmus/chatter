@@ -56,15 +56,18 @@ impl Default for SettingsFile {
 
 impl SettingsFile {
     pub fn parse(text: &str) -> io::Result<Settings> {
-        let config: Self = toml::from_str(text).map_err(invalid)?;
-        config.filter_settings()
+        Self::from_toml(text)?.filter_settings()
+    }
+
+    pub fn from_toml(text: &str) -> io::Result<Self> {
+        toml::from_str(text).map_err(invalid)
     }
 
     pub fn serialize(&self) -> io::Result<String> {
         toml::to_string(self).map_err(invalid)
     }
 
-    fn filter_settings(&self) -> io::Result<Settings> {
+    pub fn filter_settings(&self) -> io::Result<Settings> {
         if self.version != 1 {
             return Err(invalid(format!(
                 "unsupported settings version {}",

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     io,
     os::fd::AsRawFd,
     sync::{
@@ -7,31 +7,22 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use chatter_filter::{Button, Decision, Filter, Input, Settings};
-use evdev::{raw_stream::RawDevice, uinput::VirtualDevice, EventType, InputEvent, KeyCode};
+use chatter_filter::{Button, Decision, Input, Settings};
+use evdev::{raw_stream::RawDevice, KeyCode};
 use signal_hook::{
     consts::signal::{SIGHUP, SIGINT, SIGTERM},
     flag,
 };
 
 use crate::{
-    device::{create_output, Device, Identity, Kind},
-    frame::Frame,
+    device::{Device, Identity, Kind},
+    relay::{PendingRelay, RelayOutcome},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const REGISTER_DELAY: Duration = Duration::from_millis(500);
-const EMERGENCY: [KeyCode; 3] = [
-    KeyCode::KEY_LEFTCTRL,
-    KeyCode::KEY_LEFTALT,
-    KeyCode::KEY_ESC,
-];
-
-nix::ioctl_write_ptr!(set_clock, b'E', 0xa0, libc::c_int);
-
 pub struct Options {
     pub identity: Identity,
     pub kind: Kind,
@@ -103,122 +94,45 @@ fn relay(
     stop: &Stop,
     show_diagnostics: bool,
 ) -> io::Result<()> {
-    let mut source = device.open()?;
-    // SAFETY: source is a live evdev descriptor. The ioctl reads one clock ID.
-    unsafe { set_clock(source.as_raw_fd(), &libc::CLOCK_MONOTONIC)? };
-    let output = create_output(&source, kind)?;
-    // Give the desktop time to register the output while physical input
-    // remains available. The evdev descriptor is opened before this delay.
-    thread::sleep(REGISTER_DELAY);
+    let mut pending = PendingRelay::new(device, kind)?;
     eprintln!(
         "Waiting for all keys and buttons on {} to be released.",
         device.name
     );
-    if !grab_idle(&mut source, stop)? {
-        return Ok(());
-    }
+    let mut relay = loop {
+        if stop.requested()? {
+            return Ok(());
+        }
+        if pending.try_grab()? {
+            break pending.into_relay(settings);
+        }
+        thread::sleep(POLL_INTERVAL);
+    };
 
     eprintln!("Forwarding {} from {}.", device.name, device.path.display());
-    let mut relay = Relay {
-        source,
-        output,
-        physical_down: HashSet::new(),
-        forwarded_down: HashSet::new(),
-    };
     let mut diagnostics = show_diagnostics.then(Diagnostics::default);
-    let result = relay.run(Filter::new(settings), stop, diagnostics.as_mut());
+    let result = (|| {
+        while !stop.requested()? {
+            if !poll(relay.source(), POLL_INTERVAL)? {
+                continue;
+            }
+            if relay.step(|input, decision| {
+                if let Some(diagnostics) = &mut diagnostics {
+                    diagnostics.observe(input, decision);
+                }
+            })? == RelayOutcome::Emergency
+            {
+                eprintln!("Emergency release activated.");
+                break;
+            }
+        }
+        Ok(())
+    })();
     drop(relay);
     if let Some(diagnostics) = diagnostics {
         diagnostics.print();
     }
     result
-}
-
-fn grab_idle(source: &mut RawDevice, stop: &Stop) -> io::Result<bool> {
-    while !stop.requested()? {
-        let drained = match source.fetch_events() {
-            Ok(events) => events.count() == 0,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => true,
-            Err(error) => return Err(error),
-        };
-        if drained && source.get_key_state()?.iter().next().is_none() {
-            source.grab()?;
-            if source.get_key_state()?.iter().next().is_none() {
-                return Ok(true);
-            }
-            source.ungrab()?;
-        }
-        poll(source, POLL_INTERVAL)?;
-    }
-    Ok(false)
-}
-
-struct Relay {
-    source: RawDevice,
-    output: VirtualDevice,
-    physical_down: HashSet<KeyCode>,
-    forwarded_down: HashSet<KeyCode>,
-}
-
-impl Relay {
-    fn run(
-        &mut self,
-        mut filter: Filter,
-        stop: &Stop,
-        mut diagnostics: Option<&mut Diagnostics>,
-    ) -> io::Result<()> {
-        let mut frame = Frame::default();
-        let mut forwarded = Vec::new();
-        while !stop.requested()? {
-            if !poll(&self.source, POLL_INTERVAL)? {
-                continue;
-            }
-            let events = match self.source.fetch_events() {
-                Ok(events) => events,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Err(error),
-            };
-            for event in events {
-                if emergency_pressed(event, &mut self.physical_down) {
-                    eprintln!("Emergency release activated.");
-                    return Ok(());
-                }
-                if !frame.push(event)? {
-                    continue;
-                }
-                let timestamp = event
-                    .timestamp()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default();
-                frame.filter_into(&mut filter, timestamp, &mut forwarded, |input, decision| {
-                    if let Some(diagnostics) = diagnostics.as_deref_mut() {
-                        diagnostics.observe(input, decision);
-                    }
-                });
-                if !forwarded.is_empty() {
-                    for &event in &forwarded {
-                        track_key(event, &mut self.forwarded_down);
-                    }
-                    self.output.emit(&forwarded)?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        let releases: Vec<_> = self
-            .forwarded_down
-            .iter()
-            .map(|code| InputEvent::new(EventType::KEY.0, code.0, 0))
-            .collect();
-        if !releases.is_empty() {
-            let _ = self.output.emit(&releases);
-        }
-        let _ = self.source.ungrab();
-    }
 }
 
 #[derive(Default)]
@@ -255,30 +169,7 @@ impl Diagnostics {
     }
 }
 
-fn emergency_pressed(event: InputEvent, down: &mut HashSet<KeyCode>) -> bool {
-    track_key(event, down);
-    event.event_type() == EventType::KEY
-        && event.value() == 1
-        && EMERGENCY.contains(&KeyCode(event.code()))
-        && EMERGENCY.iter().all(|key| down.contains(key))
-}
-
-fn track_key(event: InputEvent, down: &mut HashSet<KeyCode>) {
-    if event.event_type() == EventType::KEY {
-        let code = KeyCode(event.code());
-        match event.value() {
-            0 => {
-                down.remove(&code);
-            }
-            1 => {
-                down.insert(code);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn disconnected(error: &io::Error) -> bool {
+pub(crate) fn disconnected(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
         || matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ENXIO))
 }
@@ -345,7 +236,7 @@ impl Drop for Stop {
     }
 }
 
-fn boot_time() -> io::Result<Duration> {
+pub(crate) fn boot_time() -> io::Result<Duration> {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -355,25 +246,4 @@ fn boot_time() -> io::Result<Duration> {
         return Err(io::Error::last_os_error());
     }
     Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emergency_triggers_only_on_the_complete_chord() {
-        let mut down = HashSet::new();
-        for (code, value, expected) in [
-            (KeyCode::KEY_LEFTCTRL, 1, false),
-            (KeyCode::KEY_LEFTALT, 1, false),
-            (KeyCode::KEY_ESC, 2, false),
-            (KeyCode::KEY_LEFTCTRL, 0, false),
-            (KeyCode::KEY_ESC, 1, false),
-            (KeyCode::KEY_LEFTCTRL, 1, true),
-        ] {
-            let event = InputEvent::new(EventType::KEY.0, code.0, value);
-            assert_eq!(emergency_pressed(event, &mut down), expected);
-        }
-    }
 }

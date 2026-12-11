@@ -25,14 +25,16 @@ replaces the settings file. Device enrollment is an administrator action.
 The service listens on `/run/chatter/agent.sock`. The unprivileged agent can
 connect, but the service authenticates each peer using `SO_PEERCRED` and
 the active local seat session from logind before accepting requests or
-delivering events. Access ends when the session loses the seat. The agent
-sends the active bypass reason. The daemon sends blocked-event metadata and
-counts, with no stream of accepted keystrokes.
+delivering events. Access ends when the session loses the seat. The CLI uses one versioned JSON request and response per Unix stream
+connection. Diagnostics expose aggregate counts and a bounded buffer of
+blocked events. The daemon clears those records when the active session
+changes. The agent will supply the active bypass reason.
 
 ## Forwarding probe
 
 The foreground probe operates on one selected node. The probe has a
 kernel-delivered deadline, a fixed Left Ctrl + Left Alt + Esc release chord,
-and signal handling for clean shutdown. Production service supervision will
-add a systemd watchdog and must leave devices ungrabbed after an emergency
-release until the user explicitly re-enables grabbing.
+and signal handling for clean shutdown. The persistent service uses the same
+relay with a systemd watchdog. It starts released and requires an explicit
+resume from the active session before grabbing. An emergency release leaves
+all enrolled devices ungrabbed until the user resumes forwarding.
