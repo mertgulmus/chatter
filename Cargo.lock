@@ -969,6 +969,7 @@ dependencies = [
  "gpui-component-assets",
  "serde_json",
  "tempfile",
+ "zbus",
 ]
 
 [[package]]

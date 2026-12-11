@@ -23,6 +23,7 @@ pub enum Request {
     Settings,
     Apply { toml: String },
     Diagnostics,
+    SetBypass { reason: Option<BypassReason> },
     Resume,
     Release,
 }
@@ -89,6 +90,16 @@ pub struct Status {
     pub watchdog: bool,
     #[serde(default)]
     pub awaiting_permissions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_reason: Option<BypassReason>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BypassReason {
+    Fullscreen,
+    Focused { executable: String },
+    Running { executable: String },
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

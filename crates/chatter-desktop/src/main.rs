@@ -1,3 +1,4 @@
+mod bypass;
 mod sound;
 mod view;
 
@@ -95,6 +96,7 @@ struct Desktop {
     draft: Option<SettingsFile>,
     global: Entity<InputState>,
     minimum: Entity<InputState>,
+    bypass_programs: Entity<InputState>,
     input_name: Entity<InputState>,
     overrides: Vec<(String, Entity<InputState>)>,
     capturing: bool,
@@ -118,6 +120,12 @@ impl Desktop {
             draft: None,
             global: millisecond_field("", window, cx),
             minimum: millisecond_field("", window, cx),
+            bypass_programs: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .multi_line(true)
+                    .rows(3)
+                    .placeholder("One executable name or absolute path per line")
+            }),
             input_name: cx.new(|cx| InputState::new(window, cx).placeholder("KEY_H")),
             overrides: Vec::new(),
             capturing: false,
@@ -208,6 +216,12 @@ impl Desktop {
 
     fn set_draft(&mut self, draft: SettingsFile, window: &mut Window, cx: &mut Context<Self>) {
         set_value(
+            &self.bypass_programs,
+            draft.bypass_programs.join("\n"),
+            window,
+            cx,
+        );
+        set_value(
             &self.global,
             draft.global_threshold_ms.to_string(),
             window,
@@ -283,6 +297,15 @@ impl Desktop {
         let collect = || -> io::Result<_> {
             draft.global_threshold_ms = value_ms(&self.global, "Default keyboard threshold", cx)?;
             draft.minimum_chatter_ms = value_ms(&self.minimum, "Minimum chatter time", cx)?;
+            draft.bypass_programs = self
+                .bypass_programs
+                .read(cx)
+                .value()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
             draft.thresholds_ms = self
                 .overrides
                 .iter()
@@ -464,6 +487,7 @@ fn main() {
         Some(flag) if flag == "--help" || flag == "-h" => usage(0),
         _ => usage(2),
     };
+    let _agent = bypass::Agent::start(path.clone());
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
@@ -563,6 +587,7 @@ mod tests {
                         Value::Null
                     }
                     Request::Diagnostics => json!(Diagnostics::default()),
+                    Request::SetBypass { .. } => Value::Null,
                 };
                 stream
                     .get_mut()
@@ -605,6 +630,12 @@ mod tests {
                 assert!(!view.capturing);
                 set_value(threshold, "83", window, cx);
                 set_value(&view.global, "125", window, cx);
+                set_value(
+                    &view.bypass_programs,
+                    "konsole\n\n/opt/game/game-bin",
+                    window,
+                    cx,
+                );
                 view.tab = Tab::Other;
                 cx.notify();
             })
@@ -626,6 +657,7 @@ mod tests {
         let settings = received.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(settings.global_threshold_ms, 125);
         assert_eq!(settings.thresholds_ms.get("KEY_H"), Some(&83));
+        assert_eq!(settings.bypass_programs, ["konsole", "/opt/game/game-bin"]);
         assert!(settings.save_stats);
         assert!(settings.save_chatter_log);
 

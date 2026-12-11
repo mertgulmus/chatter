@@ -54,6 +54,20 @@ and restart the desktop app. Playback uses `pw-play` from Arch's
 `pipewire-audio` package and plays once for a burst received in a single update.
 [PipeWire playback manual](https://man.archlinux.org/man/pw-cat.1.en)
 
+### Automatic bypass
+
+In **Other Settings**, enter one executable name or absolute path per line
+under **Bypass Executables**, then save. Matching is case-sensitive and uses
+the executable reported by Linux. Background rules check programs running
+under your user account. **Match Executables Only When Focused** checks the
+process that owns the active window. **Bypass While the Focused Window Is
+Fullscreen** also applies to apps outside the executable list.
+
+The desktop app must be running to apply these rules. Focus and fullscreen
+rules use KDE Plasma 6 on Wayland. The status shows the matched rule while
+the daemon continues forwarding input, and the emergency release chord still
+works. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/)
+
 ## Physical forwarding probe
 
 1. Keep a second keyboard or SSH session available. Run
@@ -102,7 +116,7 @@ layout-specific key names may require manual mapping. Common key names, filter
 and logging preferences, and the supported mouse and wheel thresholds carry
 over. Pass the file to the probe with `--settings settings.toml`. The probe
 uses its filter fields. The service accepts the same file with `chatter-daemon control apply settings.toml`.
-Tray and application bypass are pending.
+Tray controls and configurable shortcuts are pending.
 
 
 ## System daemon

@@ -10,7 +10,7 @@ use std::{
 };
 
 use chatter_client::{
-    protocol::{Request, Status, MAX_SETTINGS},
+    protocol::{BypassReason, Request, Status, MAX_SETTINGS},
     settings::{invalid, read_config, SettingsFile},
 };
 use chatter_filter::Settings;
@@ -32,6 +32,7 @@ use crate::{
 
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+const BYPASS_TIMEOUT: Duration = Duration::from_secs(3);
 
 enum Node {
     Pending(Box<PendingRelay>),
@@ -44,6 +45,7 @@ struct State {
     settings_path: PathBuf,
     settings_file: SettingsFile,
     filter: Settings,
+    bypass: Option<(BypassReason, Instant)>,
     armed: bool,
     release_reason: &'static str,
     awaiting_permissions: bool,
@@ -74,6 +76,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         settings_path: settings,
         settings_file,
         filter,
+        bypass: None,
         armed: false,
         release_reason: "startup",
         awaiting_permissions: false,
@@ -95,12 +98,14 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
         let offset = boot_time()?.saturating_sub(monotonic_start.elapsed());
         if offset.saturating_sub(sleep_offset) > Duration::from_millis(100) {
             state.release("resume_from_suspend");
+            state.set_bypass(None);
         }
         sleep_offset = offset;
 
         let session = systemd::active_session();
         if active != session {
             state.release("seat_changed");
+            state.set_bypass(None);
             server.clear();
             let _ = state.diagnostics.flush();
             state.diagnostics.switch_session(
@@ -109,6 +114,13 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
                 &state.settings_file,
             );
             active = session;
+        }
+        if state
+            .bypass
+            .as_ref()
+            .is_some_and(|(_, until)| Instant::now() >= *until)
+        {
+            state.set_bypass(None);
         }
 
         if let Err(error) = state.step_devices() {
@@ -131,6 +143,29 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
 }
 
 impl State {
+    fn effective_filter(&self) -> Settings {
+        let mut filter = self.filter.clone();
+        filter.enabled &= self.bypass.is_none();
+        filter
+    }
+
+    fn refresh_filter(&mut self) {
+        let filter = self.effective_filter();
+        for node in self.nodes.iter_mut().flatten() {
+            if let Node::Forwarding(relay) = node {
+                relay.set_settings(filter.clone());
+            }
+        }
+    }
+
+    fn set_bypass(&mut self, reason: Option<BypassReason>) {
+        let was_bypassed = self.bypass.is_some();
+        self.bypass = reason.map(|reason| (reason, Instant::now() + BYPASS_TIMEOUT));
+        if self.bypass.is_some() != was_bypassed {
+            self.refresh_filter();
+        }
+    }
+
     fn release(&mut self, reason: &'static str) {
         self.armed = false;
         self.release_reason = reason;
@@ -183,7 +218,7 @@ impl State {
             let result = match node {
                 Node::Pending(mut pending) => match pending.try_grab() {
                     Ok(true) => Ok(Node::Forwarding(Box::new(
-                        pending.into_relay(self.filter.clone()),
+                        pending.into_relay(self.effective_filter()),
                     ))),
                     Ok(false) => Ok(Node::Pending(pending)),
                     Err(error) => Err(error),
@@ -219,10 +254,11 @@ impl State {
                     .iter()
                     .filter(|node| matches!(node, Some(Node::Forwarding(_))))
                     .count(),
-                filter_enabled: self.filter.enabled,
+                filter_enabled: self.filter.enabled && self.bypass.is_none(),
                 release_reason: (!self.armed).then(|| self.release_reason.to_owned()),
                 watchdog: supervised,
                 awaiting_permissions: self.awaiting_permissions,
+                bypass_reason: self.bypass.as_ref().map(|(reason, _)| reason.clone()),
             })?),
             Request::Settings => Ok(json!(self.settings_file.serialize()?)),
             Request::Apply { toml } => {
@@ -238,16 +274,28 @@ impl State {
                 }
                 self.save_settings(&settings)?;
                 self.diagnostics.configure(&settings);
+                if self.settings_file.bypass_fullscreen != settings.bypass_fullscreen
+                    || self.settings_file.bypass_only_on_focus != settings.bypass_only_on_focus
+                    || self.settings_file.bypass_programs != settings.bypass_programs
+                {
+                    self.bypass = None;
+                }
                 self.settings_file = settings;
                 self.filter = filter;
-                for node in self.nodes.iter_mut().flatten() {
-                    if let Node::Forwarding(relay) = node {
-                        relay.set_settings(self.filter.clone());
-                    }
-                }
+                self.refresh_filter();
                 Ok(Value::Null)
             }
             Request::Diagnostics => Ok(serde_json::to_value(self.diagnostics.snapshot())?),
+            Request::SetBypass { reason } => {
+                if reason
+                    .as_ref()
+                    .is_some_and(|reason| !matches_bypass_rule(&self.settings_file, reason))
+                {
+                    return Err(invalid("bypass reason does not match the saved rules"));
+                }
+                self.set_bypass(reason);
+                Ok(Value::Null)
+            }
             Request::Resume => {
                 if !supervised {
                     return Err(io::Error::other("grabbing requires the systemd watchdog"));
@@ -272,5 +320,17 @@ impl State {
             return Err(invalid("serialized settings file is too large"));
         }
         write_atomic(&self.settings_path, text.as_bytes())
+    }
+}
+
+fn matches_bypass_rule(settings: &SettingsFile, reason: &BypassReason) -> bool {
+    match reason {
+        BypassReason::Fullscreen => settings.bypass_fullscreen,
+        BypassReason::Focused { executable } => {
+            settings.bypass_only_on_focus && settings.bypass_programs.contains(executable)
+        }
+        BypassReason::Running { executable } => {
+            !settings.bypass_only_on_focus && settings.bypass_programs.contains(executable)
+        }
     }
 }

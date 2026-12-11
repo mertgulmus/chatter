@@ -31,7 +31,16 @@ the active local seat session from logind before accepting requests or
 delivering events. Access ends when the session loses the seat. The CLI uses one versioned JSON request and response per Unix stream
 connection. Diagnostics expose aggregate counts and a bounded buffer of
 blocked events. The daemon clears those records when the active session
-changes. The agent will supply the active bypass reason.
+changes.
+
+The session agent matches executable names or paths through `/proc`. On Plasma
+Wayland, it loads a KWin script that reports the active window's PID and
+fullscreen state over the session bus. The agent accepts reports from KWin's
+unique bus name and sends the matching rule to the daemon through the existing
+seat-authorized socket. The daemon checks the rule against saved settings and
+expires reports after three seconds without renewal. Bypass changes the
+effective filter while the relay keeps forwarding and preserves press/release
+pairing and the emergency chord.
 
 ## Forwarding probe
 

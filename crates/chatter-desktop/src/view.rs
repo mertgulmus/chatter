@@ -1,4 +1,7 @@
-use chatter_client::{protocol::Request, settings::Timing};
+use chatter_client::{
+    protocol::{BypassReason, Request},
+    settings::Timing,
+};
 use chrono::{DateTime, Local};
 use gpui::{
     div, prelude::*, px, rgb, Context, Div, ElementId, Entity, FontWeight, IntoElement, Window,
@@ -75,6 +78,16 @@ impl Desktop {
             None if self.connection_error.is_none() => "Connecting…",
             None => "Daemon offline",
             Some(status) if status.awaiting_permissions => "Waiting for permissions",
+            Some(status)
+                if status.forwarding > 0
+                    && status.bypass_reason.is_some()
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.settings.enabled) =>
+            {
+                "Bypassing"
+            }
             Some(status) if status.forwarding > 0 && status.filter_enabled => "Filtering",
             Some(status) if status.forwarding > 0 => "Forwarding",
             Some(status) if status.armed => "Waiting for device",
@@ -83,6 +96,17 @@ impl Desktop {
             }
             Some(_) => "Devices released",
         };
+        let bypass = status
+            .and_then(|status| status.bypass_reason.as_ref())
+            .map(|reason| match reason {
+                BypassReason::Fullscreen => "Bypass rule matched · Fullscreen window".to_owned(),
+                BypassReason::Focused { executable } => {
+                    format!("Bypass rule matched · Focused: {executable}")
+                }
+                BypassReason::Running { executable } => {
+                    format!("Bypass rule matched · Running: {executable}")
+                }
+            });
 
         div()
             .flex()
@@ -146,6 +170,9 @@ impl Desktop {
                             .child(div().w(px(100.)).child(ms_input(&self.global, disabled))),
                     ),
             )
+            .when_some(bypass, |controls, reason| {
+                controls.child(div().text_sm().text_color(rgb(MUTED)).child(reason))
+            })
     }
 
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -491,6 +518,38 @@ impl Desktop {
                                 }
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Checkbox::new("bypass-fullscreen")
+                                    .label("Bypass While the Focused Window Is Fullscreen")
+                                    .checked(draft.is_some_and(|draft| draft.bypass_fullscreen))
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                        if let Some(draft) = &mut view.draft {
+                                            draft.bypass_fullscreen = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().child("Bypass Executables"))
+                            .child(Input::new(&self.bypass_programs).disabled(disabled))
+                            .child(
+                                Checkbox::new("bypass-focus")
+                                    .label("Match Executables Only When Focused")
+                                    .checked(draft.is_some_and(|draft| draft.bypass_only_on_focus))
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                        if let Some(draft) = &mut view.draft {
+                                            draft.bypass_only_on_focus = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
