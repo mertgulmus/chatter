@@ -26,15 +26,34 @@ diagnostic checkpoints off the input thread and makes sound opt-in.
   + Esc changed the release reason to `emergency_chord` and forwarding to
   zero. The user confirmed direct typing worked. Manual resume restored
   forwarding on one keyboard with filtering enabled.
-- [ ] Check fresh Plasma login with automatic forwarding enabled and disabled.
-- [ ] Suspend while forwarding and verify automatic recovery on wake. Repeat
-  after manual and emergency release and verify devices stay released.
+- [x] Check fresh Plasma login with automatic forwarding enabled.
+  On Dec 13, Plasma Wayland started the packaged agent at 16:50:38.
+  The kernel registered Chatter filtered input (input31) that same second.
+- [ ] Check a fresh Plasma login with automatic forwarding disabled.
+  In a separate test, the installed daemon ran with a user systemd watchdog,
+  a private socket and a nonexistent device selector. After three seconds
+  of desktop autostart, it stayed released with `resume_at_login = false`
+  and armed with `true`. This did not exercise a fresh login.
+- [x] Suspend while forwarding and verify automatic recovery on wake.
+  The Dec 13 kernel journal shows deep sleep at 18:38:34 and a new Chatter
+  input device (input35) at wake at 18:50:12. That device was still present
+  with one keyboard forwarding, zero service restarts, the 5 s watchdog
+  and a logind sleep delay lock. Physical H presses reached the filter.
+- [ ] Suspend after manual and emergency release and verify devices stay released.
 - [ ] Verify sustained high-rate mouse motion alongside keyboard input on an
   enrolled mouse. Check for queue overflow or unexpected release.
-- [ ] Clear bindings while holding the block key, release it, restore the
+- [x] Clear bindings while holding the block key, release it, restore the
   binding and confirm normal typing.
-- [ ] Check silence with an existing WAV file, then enable sound, verify a
+  The daemon reported an active Right Ctrl hold on the YUNZII. Clearing
+  the binding ended blocking. Six seconds later, after key release, adding
+  the binding back left `holding_block` false and the user typed “hello”
+  normally. Restored the original empty shortcuts and verified settings.
+- [x] Check silence with an existing WAV file, then enable sound, verify a
   blocked event plays it, and disable it again.
+  The user heard nothing when H was blocked at 97 ms with the existing
+  WAV file. With sound enabled and a temporary 400 ms H threshold, the
+  user heard playback and the H blocked count rose from 1 to 14. Restored
+  and compared the full settings against the baseline. Sound is off.
 - [ ] Tag and publish after hardware acceptance.
 
 ## Architecture
