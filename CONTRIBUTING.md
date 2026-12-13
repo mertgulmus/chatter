@@ -41,8 +41,9 @@ Launching the desktop against a live service can start forwarding. Review
 [recovery](README.md) before live testing. Never run the GUI as root.
 On branch pushes and pull requests, CI runs lint and workspace
 tests in parallel. For packaging changes, run **Linux checks** manually
-from GitHub Actions on your branch to build and verify the Arch archive.
-Tag pushes also run package verification.
+from GitHub Actions on your branch to build and verify Arch, DEB and RPM
+packages. The `release-files` artifact includes the source and checksums.
+Only version tag pushes create a draft GitHub release.
 
 See [release checks](docs/release.md) for package validation.
 

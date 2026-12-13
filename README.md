@@ -13,17 +13,47 @@ a key still repeats normally.
 
 ![Configure Keys with separate thresholds for H and Space](docs/keys.png)
 
-## Install on Arch Linux or CachyOS
+## Install on Linux
 
-This beta targets x86_64 systems running systemd and KDE Plasma 6 on Wayland.
+Chatter is built and tested primarily on **Arch Linux and CachyOS**.
+Most hands-on testing has been on CachyOS with KDE Plasma 6 on Wayland.
+We also build experimental DEB and RPM packages. Installation and removal
+have been tested in Ubuntu 24.04 and Fedora 45 containers. Live keyboard
+filtering on those distributions still needs testing.
+
+All packages target x86_64 and require systemd, logind, udev and uinput.
 The desktop app needs a working Vulkan driver. Other desktops are untested.
+Focused-window and fullscreen bypass require KWin on Plasma Wayland.
 
 > **Before your first test**, keep an SSH session open. Chatter takes exclusive
 > control of eligible keyboards, which can include a spare USB keyboard.
 > Press **Left Ctrl + Left Alt + Esc** together on one keyboard to release
 > all devices. If that fails, run `sudo systemctl stop chatter.service` over SSH.
 
-### Build from source
+### Install a prebuilt package
+
+Download the package for your distribution and `SHA256SUMS` from the same
+[GitHub release](https://github.com/mertgulmus/chatter/releases). In the
+download directory, run the following command and check that your package
+is listed as **OK**.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Use the command for your distribution, replacing the example filename with
+the one you downloaded. The DEB and RPM builds require glibc 2.39 or newer.
+
+| Distribution | Install command |
+| --- | --- |
+| Arch Linux, CachyOS | `sudo pacman -U ./chatter-daemon-0.1.0-7-x86_64.pkg.tar.zst` |
+| Ubuntu 24.04 and compatible Debian-based systems | `sudo apt install ./chatter-daemon_0.1.0-7_amd64.deb` |
+| Fedora | `sudo dnf install ./chatter-daemon-0.1.0-7.x86_64.rpm` |
+
+On a fresh install, the package starts `chatter.service` automatically.
+For an existing installation, follow the [upgrade steps](docs/guide.md#system-daemon).
+
+### Build from source on Arch Linux or CachyOS
 
 Run these commands as your regular user. If you use rustup, select a stable
 Rust toolchain before running `makepkg`.
@@ -38,25 +68,6 @@ makepkg -si
 The [package recipe](PKGBUILD) installs build dependencies through pacman,
 builds the Rust workspace, runs the tests and packages both the desktop app
 and the background service.
-
-### Install a prebuilt package
-
-If you have a package and its matching `SHA256SUMS`, put them in the same
-directory and run the checksum check there.
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-```
-
-Confirm that your package is listed as **OK**, then install it. Replace the
-example filename with the version you downloaded.
-
-```sh
-sudo pacman -U ./chatter-daemon-0.1.0-7-x86_64.pkg.tar.zst
-```
-
-On a fresh install, the package starts `chatter.service` automatically.
-For an existing installation, follow the [upgrade steps](docs/guide.md#system-daemon).
 
 ## First run and tuning
 

@@ -16,7 +16,8 @@ forwarding. Automatic selection can include a second keyboard too.
 
 | Component | Beta scope |
 | --- | --- |
-| Package | Arch Linux and CachyOS on x86_64. Live testing has focused on CachyOS. |
+| Primary package | Arch Linux and CachyOS on x86_64. Live testing has focused on CachyOS. |
+| Experimental packages | DEB and RPM for x86_64 with glibc 2.39 or newer. Container installation tested on Ubuntu 24.04 and Fedora 45. |
 | System | systemd, logind, udev, evdev and uinput on seat0 |
 | Desktop | KDE Plasma 6 on Wayland. The GPUI window needs a working Vulkan driver. |
 | Other desktops | Untested. Focus and fullscreen bypass require KWin on Plasma Wayland. |
@@ -25,11 +26,15 @@ forwarding. Automatic selection can include a second keyboard too.
 See the [changelog](../CHANGELOG.md), [roadmap](../PLAN.md) and
 [beta test checklist](../docs/release.md).
 
-## Install on Arch or CachyOS
+## Install on Linux
+
+For Arch, DEB and RPM downloads, see the [package instructions](../README.md#install-a-prebuilt-package).
+For upgrades, follow the [service instructions](#system-daemon) first.
+
+### Build on Arch or CachyOS
 
 From a checkout or extracted source archive, review the
 [package recipe](../PKGBUILD) and [install hooks](../deploy/chatter.install).
-For an upgrade, follow the [service instructions](#system-daemon) first.
 For a fresh build, install the build tools, then run `makepkg` as your regular
 user. If using rustup, select a stable toolchain before building.
 
@@ -38,13 +43,7 @@ sudo pacman -S --needed base-devel
 makepkg -si
 ```
 
-For a prebuilt package, download the package and `SHA256SUMS` to the same
-directory. Confirm that the package is listed as **OK** before installing.
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-sudo pacman -U ./chatter-daemon-0.1.0-7-x86_64.pkg.tar.zst
-```
+### Start Chatter
 
 Open **Keyboard Chatter Blocker** from the app launcher. On a fresh live install
 the service starts automatically and the app arms forwarding. It starts at
@@ -70,8 +69,13 @@ and revokes the service account’s device permissions.
 
 ```sh
 chatter-desktop --quit
-sudo pacman -R chatter-daemon
 ```
+
+Then run the removal command for your package.
+
+- Arch Linux or CachyOS — `sudo pacman -R chatter-daemon`
+- DEB — `sudo apt remove chatter-daemon`
+- RPM on Fedora — `sudo dnf remove chatter-daemon`
 
 Pacman can keep a modified device policy as a `.pacsave`. Service state,
 personal sound files and login overrides can also remain after removal.

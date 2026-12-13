@@ -81,3 +81,103 @@ jobs:
           makepkg --noconfirm --nocheck
           bash scripts/check-package.sh "$(makepkg --packagelist)"
           CHECKS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: matrix.check == 'package'
+        with:
+          name: arch
+          path: /home/builder/chatter/*.pkg.tar.zst
+          if-no-files-found: error
+
+  ubuntu:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build binaries against Ubuntu 24.04 libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsystemd-dev libacl1-dev libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libvulkan1
+          rustup default stable
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/usr/src/chatter --remap-path-prefix=$HOME/.cargo=/usr/src/cargo"
+          export CFLAGS="-ffile-prefix-map=$PWD=/usr/src/chatter -ffile-prefix-map=$HOME/.cargo=/usr/src/cargo"
+          export CXXFLAGS="$CFLAGS"
+          cargo build --release --workspace --locked
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ubuntu-binaries
+          path: |
+            target/release/chatter-daemon
+            target/release/chatter-desktop
+          if-no-files-found: error
+          retention-days: 1
+
+  packages:
+    needs: [arch, ubuntu]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: arch
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ubuntu-binaries
+          path: binaries
+      - name: Build and verify DEB and RPM packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools rpm rpm2cpio cpio dpkg-dev libacl1 libsystemd0 libxkbcommon-x11-0
+          bash scripts/package-linux.sh dist/*.pkg.tar.zst binaries dist
+      - name: Test installation and removal without host device access
+        run: |
+          docker run --rm -v "$PWD/dist:/packages:ro" ubuntu:24.04 bash -ec '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /packages/*.deb
+            chatter-daemon --help
+            chatter-desktop --help
+            apt-get remove -y chatter-daemon
+          '
+          docker run --rm -v "$PWD/dist:/packages:ro" fedora:45 bash -ec '
+            dnf -y --setopt=install_weak_deps=False install /packages/*.rpm
+            chatter-daemon --help
+            chatter-desktop --help
+            rpm -e chatter-daemon
+          '
+      - name: Assemble release files
+        run: bash scripts/release-files.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    needs: packages
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-files
+          path: dist
+      - name: Create a draft for the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          cd dist
+          sha256sum --check SHA256SUMS
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${flags[@]}" \
+            --title "Chatter $GITHUB_REF_NAME" --generate-notes \
+            ./*.pkg.tar.zst ./*.deb ./*.rpm ./*.tar.gz SHA256SUMS

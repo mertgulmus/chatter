@@ -1,8 +1,32 @@
 # Beta release checklist
 
-Candidate **v0.1.0-beta.1** uses Arch package **0.1.0-7**. The package
-revision increases from earlier local builds so pacman recognizes upgrades.
+Candidate **v0.1.0-beta.1** uses package version **0.1.0-7**. The package
+revision increases from earlier local builds so package managers recognize upgrades.
 Reserve a higher revision for the next build, including a stable 0.1.0.
+
+## GitHub Actions
+
+1. Set the same base version in the workspace crates and `PKGBUILD`. All three
+   package formats use `pkgver` and `pkgrel`. Increase `pkgrel` with every new
+   release of the same base version, even when moving from beta to stable.
+2. Run **Actions → Linux checks → Run workflow** on the candidate branch.
+   Download the `release-files` artifact for a dry run. This creates no release.
+3. After reviewing the commit and checks below, push a version tag. Supported
+   forms are `vX.Y.Z`, `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N` and `vX.Y.Z-rc.N`.
+
+   ```sh
+   git tag -a v0.1.0-beta.1 -m "First public beta"
+   git push origin v0.1.0-beta.1
+   ```
+
+4. The tag workflow runs lint, audit, tests and a clean Arch build. It builds
+   separate binaries on Ubuntu 24.04 for DEB and RPM, reusing the checked Arch
+   data files and notices. Ubuntu and Fedora containers exercise installation,
+   CLI startup and removal without accessing physical input devices.
+5. The final job creates a **draft** with all three packages, a source archive
+   and `SHA256SUMS`. Tags with a suffix are marked as prereleases. Check the
+   generated notes, verify the downloaded files with `sha256sum -c SHA256SUMS`,
+   and test the actual draft packages before publishing manually.
 
 ## Local checks
 
@@ -17,7 +41,7 @@ Reserve a higher revision for the next build, including a stable 0.1.0.
   before changing repository visibility. Run `gitleaks git --redact`.
 - Check the security reporting channel, license notices and changelog.
   Confirm the package and source archive match the reviewed revision.
-  Record SHA-256 checksums. Keep all artifacts local until approved.
+  Keep the release in draft until physical acceptance is complete.
 
 ## Physical acceptance
 
