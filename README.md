@@ -1,15 +1,62 @@
-# Keyboard Chatter Blocker for Linux
+# Chatter · Keyboard Chatter Blocker for Linux
 
-The Rust workspace contains the chatter filter, a bounded foreground probe,
-and a systemd-supervised daemon with CLI and GPUI controls for the active
-desktop user. See
-[PLAN.md](PLAN.md) for v1 status and [DESIGN.md](DESIGN.md) for the service and
-session agent design.
+Chatter filters accidental double presses from mechanical keyboards. If one
+tap of **H** produces **hh**, you can shorten or lengthen the filter window
+for that key without changing the rest of the keyboard.
+
+**Beta preview** · Start with a spare keyboard or an existing SSH session
+available. Chatter takes exclusive control of selected input devices while
+forwarding. Automatic selection can include a second keyboard too.
+
+> **Emergency release** — Press **Left Ctrl + Left Alt + Esc** together on
+> one enrolled keyboard. This releases all devices. If the shortcut fails,
+> run `sudo systemctl stop chatter.service` from another session.
+> Use **Resume** to re-arm after a release. Turning off **Enable** only
+> disables filtering and leaves forwarding active.
+
+![Configure Keys with separate thresholds for H and Space](docs/keys.png)
+
+*Linux desktop app with example settings. [View sample statistics](docs/stats.png).*
+
+- Tune individual keys, review blocked presses and import Windows settings.
+- Pause filtering with shortcuts or bypass it for specific applications.
+- Optionally filter mouse buttons and wheel reversals or play a sound on a block.
+- Keep diagnostic files off by default. [Read about input privacy](#input-privacy).
+
+## Compatibility
+
+| Component | Beta scope |
+| --- | --- |
+| Package | Arch Linux and CachyOS on x86_64. Live testing has focused on CachyOS. |
+| System | systemd, logind, udev, evdev and uinput on seat0 |
+| Desktop | KDE Plasma 6 on Wayland. The GPUI window needs a working Vulkan driver. |
+| Other desktops | Untested. Focus and fullscreen bypass require KWin on Plasma Wayland. |
+| Devices | Physical typing keyboards by default. Mouse support is experimental and opt-in. |
+
+See the [changelog](CHANGELOG.md), [roadmap](PLAN.md) and
+[beta test checklist](docs/release.md).
 
 ## Install on Arch or CachyOS
 
-Install the local package with `makepkg -si` from the repository, or use
-`sudo pacman -U ./chatter-daemon-0.1.0-6-x86_64.pkg.tar.zst` for the built archive.
+From a checkout or extracted source archive, review the
+[package recipe](PKGBUILD) and [install hooks](deploy/chatter.install).
+For an upgrade, follow the [service instructions](#system-daemon) first.
+For a fresh build, install the build tools, then run `makepkg` as your regular
+user. If using rustup, select a stable toolchain before building.
+
+```sh
+sudo pacman -S --needed base-devel
+makepkg -si
+```
+
+For a prebuilt package, download the package and `SHA256SUMS` to the same
+directory. Confirm that the package is listed as **OK** before installing.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+sudo pacman -U ./chatter-daemon-0.1.0-7-x86_64.pkg.tar.zst
+```
+
 Open **Keyboard Chatter Blocker** from the app launcher. On a fresh live install
 the service starts automatically and the app arms forwarding. It starts at
 future graphical logins by default.
@@ -20,19 +67,47 @@ settings. **Left Ctrl + Left Alt + Esc** immediately releases all devices.
 Use **Resume** to re-arm. Mouse input and notification sounds are opt-in.
 See [device selection](#device-selection) for mouse access and manual overrides.
 
-## Build and check
+### First typing test
 
-The daemon links against `libsystemd` and `libacl` (provided by `systemd-libs`
-and `acl` on Arch).
+Type a few words with double letters, such as “coffee” and “bookkeeper”.
+If Chatter blocks deliberate repeats, lower the threshold and save. Check
+**Chatter Log** for the measured delays. Test emergency release before
+relying on the app. A service restart also leaves forwarding released.
+
+### Uninstall
+
+Quit the desktop agent first. The removal hook stops and disables the service
+and revokes the service account’s device permissions.
 
 ```sh
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo test -p chatter-daemon --locked created_uinput_device -- --ignored
+chatter-desktop --quit
+sudo pacman -R chatter-daemon
 ```
 
-The last test uses `/dev/uinput` to create and remove an isolated virtual node.
-It emits no input events and needs write access to `/dev/uinput`.
+Pacman can keep a modified device policy as a `.pacsave`. Service state,
+personal sound files and login overrides can also remain after removal.
+
+## Input privacy
+
+The service reads raw input from selected devices, including while you type
+passwords. It forwards accepted events locally through virtual devices.
+The desktop app does not need direct access to those devices.
+
+- While filtering, the service keeps per-input totals and up to 500 recent
+  blocked events in memory. A blocked event includes the input name, time
+  and delay. These records can reveal sensitive activity.
+- Saving totals and CSV logs is opt-in. Settings are shared across users.
+  Saved diagnostics are separated by user ID. Turning saving off leaves
+  existing files in place. See [desktop controls](#desktop-controls) for paths.
+- Local processes running as the active seat user can request diagnostics
+  and change settings. Program bypass checks local process information.
+  See [service design](DESIGN.md) and [security reporting](SECURITY.md).
+
+## Build and check
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for dependencies, checks and
+isolated testing. The workspace contains the Rust filter, client, daemon
+and GPUI desktop application.
 
 ## Desktop controls
 
@@ -252,3 +327,12 @@ interface that disconnects and reconnects. If a node appears before its udev
 permissions, `status` reports `awaiting_permissions` while the daemon retries.
 Diagnostics include per-input counts and the last 500 blocked events for the
 current seat session, or the user's saved data when persistence is enabled.
+
+
+## Credits and license
+
+Chatter is an independent Rust port of
+[KeyboardChatterBlocker](https://github.com/FreneticLLC/KeyboardChatterBlocker)
+by Alex “mcmonkey” Goodwin and Frenetic LLC. The Linux code and the original
+project use the [MIT license](LICENSE). See [third-party notices](THIRD_PARTY.md)
+for bundled code and dependencies.

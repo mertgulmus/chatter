@@ -1,0 +1,43 @@
+name: Linux checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    steps:
+      - name: Prepare Arch environment
+        run: |
+          pacman -Syu --noconfirm --needed git rustup cargo-about cargo-audit acl fontconfig libxcb libxkbcommon libxkbcommon-x11 systemd kmod vulkan-icd-loader wayland
+          useradd --create-home builder
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Copy sources to unprivileged build directory
+        run: |
+          cp -a . /home/builder/chatter
+          chown -R builder:builder /home/builder/chatter
+      - name: Check Rust, test and build the Arch package
+        run: |
+          runuser -u builder -- bash -eu <<'CHECKS'
+          cd ~/chatter
+          rustup default stable
+          rustup component add clippy rustfmt
+          cargo fmt --all -- --check
+          cargo audit
+          export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          makepkg --noconfirm
+          bash scripts/check-package.sh "$(makepkg --packagelist)"
+          CHECKS
