@@ -39,6 +39,11 @@ cargo test --locked -p chatter-daemon created_uinput_device -- --ignored
 
 Launching the desktop against a live service can start forwarding. Review
 [recovery](README.md) before live testing. Never run the GUI as root.
+On branch pushes and pull requests, CI runs lint and workspace
+tests in parallel. For packaging changes, run **Linux checks** manually
+from GitHub Actions on your branch to build and verify the Arch archive.
+Tag pushes also run package verification.
+
 See [release checks](docs/release.md) for package validation.
 
 ## Pull requests
