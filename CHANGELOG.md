@@ -19,7 +19,7 @@ First Linux beta, packaged as `chatter-daemon 0.1.0-7` for Arch and CachyOS.
 
 Quit the app, upgrade, restart the service and reopen the app. Existing
 settings and manual device policies are preserved. See the [upgrade
-instructions](README.md#system-daemon). The package refreshes device rules
+instructions](docs/guide.md#system-daemon). The package refreshes device rules
 with a bounded wait and includes third-party notices.
 
 ### Known limitations

@@ -3,7 +3,7 @@
 Chatter can read selected physical input devices and create virtual ones.
 The root device helper applies permissions. The system service runs as
 `chatter`, and the desktop agent runs as the signed-in user. See the
-[design](DESIGN.md) and [input privacy notes](README.md#input-privacy).
+[design](DESIGN.md) and [input privacy notes](docs/guide.md#input-privacy).
 
 ## Report a security issue privately
 

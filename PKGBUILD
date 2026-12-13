@@ -54,6 +54,6 @@ package() {
     install -Dm644 docs/DEPENDENCY-NOTICES "$pkgdir/usr/share/licenses/$pkgname/DEPENDENCY-NOTICES"
     install -Dm644 docs/LICENSE-lucide "$pkgdir/usr/share/licenses/$pkgname/LICENSE-lucide"
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md DESIGN.md SECURITY.md PLAN.md CHANGELOG.md THIRD_PARTY.md CONTRIBUTING.md
-    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/docs" docs/*.png docs/release.md
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/docs" docs/*.png docs/guide.md docs/release.md
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
