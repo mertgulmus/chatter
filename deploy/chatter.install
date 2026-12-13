@@ -1,6 +1,26 @@
 post_install() {
     if [ -d /run/systemd/system ] && ! systemd-detect-virt --quiet --chroot; then
-        chatter-daemon device-access enable
+        # Pacman's sysusers and udev hooks run after install scripts.
+        systemd-sysusers /usr/lib/sysusers.d/chatter.conf || return 1
+        chatter-daemon device-access enable || return 1
+        systemctl daemon-reload || return 1
+        systemctl enable chatter.service || return 1
+        refresh_devices || return 1
+        systemctl start chatter.service
+    fi
+}
+
+refresh_devices() {
+    udevadm control --reload || return 1
+    modprobe uinput || return 1
+    udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput || return 1
+    udevadm trigger --action=change --subsystem-match=input --sysname-match='event*' || return 1
+    udevadm settle --timeout=10
+}
+
+post_upgrade() {
+    if [ -d /run/systemd/system ] && ! systemd-detect-virt --quiet --chroot; then
+        refresh_devices
     fi
 }
 

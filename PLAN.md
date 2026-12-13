@@ -4,6 +4,51 @@ Target feature parity with FreneticLLC/KeyboardChatterBlocker in v1. The first h
 
 Use a privileged Rust daemon to grab selected input devices through `evdev` and forward accepted events through `uinput`. Keep the GPUI configuration and diagnostics app unprivileged, in a user-session agent that also supplies session data the daemon cannot see. [Linux uinput docs](https://www.kernel.org/doc/html/latest/input/uinput.html) · [GPUI Linux docs](https://gpui.rs/docs/platforms/linux/)
 
+## Packaging revision 0.1.0-6
+
+The live 0.1.0-5 upgrade stalled in the uinput trigger's inline `--settle`
+even after the queue was empty. Stopping only that helper caused a scriptlet
+error. Pacman completed the transaction and the subsequent device refresh
+succeeded. Revision 6 separates the triggers from a bounded 10-second settle.
+Repackaged and verified the hook and byte-identical desktop and daemon binaries.
+The new hook still needs a live installation test. This PC runs 0.1.0-5.
+
+## Release candidate 0.1.0-5
+
+Fresh live Arch installs now enable the service and select seat0 typing
+keyboards automatically. The agent requests forwarding on launch and the
+default filter is enabled at 100 ms for a new automatic keyboard setup.
+Explicit selectors and existing settings survive upgrades. Mouse access is
+opt-in in the device policy. See [device selection](README.md#device-selection).
+
+- [x] Build the Arch archive and verify the packaged policy and install script.
+  The workspace passed 43 tests plus the isolated uinput test. Clippy and
+  formatting passed. The desktop binary still triggers the makepkg source
+  directory reference warning.
+- [x] Check automatic eligibility without grabbing input. The packaged binary
+  identified the ROYUAN and the second 2.4G Wireless typing interface. It
+  excluded power, audio and DeathAdder keyboard interfaces. No mouse is
+  selected under the packaged policy.
+- [x] Run the packaged daemon with a user systemd watchdog and private /dev.
+  With no accessible input devices, startup armed the fresh policy. Saved
+  disabled settings remained disabled. Startup requests respected release.
+- [x] Cover shortcut bounce, distinct shortcuts sharing a trigger, Windows
+  import into existing preferences, bypass statistics, 500 recent events,
+  the XDG login override and selection policy with automated tests.
+- [x] Upgrade from 0.1.0-4 and verify the previous manual selection was
+  preserved before switching to the packaged automatic keyboard policy.
+  The original policy is backed up at /etc/chatter/devices.toml.pre-auto.0hseiW.
+  Settings matched the baseline. Both keyboard interfaces (32c2:0066 and
+  3151:4011) were forwarding with the watchdog active and no restarts.
+  The daemon had read ACLs on those two interfaces only and mouse selection
+  was false. The user confirmed normal typing and H was forwarded once
+  with zero blocks. Cancelled the timed release and left filtering enabled.
+- [ ] Verify a fresh live install, automatic keyboard hotplug, physical typing
+  on the other interface and emergency release.
+- [ ] Check special-key and program menus, login toggling and optional mouse setup.
+- [ ] Repeat the outstanding login, sleep and opt-in mouse load checks below
+  on the new package before publishing.
+
 ## Release candidate 0.1.0-4
 
 The completed v1 checklist below records acceptance through `0.1.0-3`.

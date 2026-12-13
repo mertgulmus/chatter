@@ -11,6 +11,7 @@ use gpui_component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     Disableable, Sizable,
 };
 
@@ -72,7 +73,8 @@ impl Desktop {
     fn controls(&self, cx: &Context<Self>) -> impl IntoElement {
         let status = self.snapshot.as_ref().map(|snapshot| &snapshot.status);
         let armed = status.is_some_and(|status| status.armed);
-        let can_resume = status.is_some_and(|status| status.enrolled > 0 && status.watchdog);
+        let can_resume = status
+            .is_some_and(|status| (status.automatic || status.enrolled > 0) && status.watchdog);
         let enabled = self.draft.as_ref().is_some_and(|draft| draft.enabled);
         let disabled = self.snapshot.is_none() || self.busy;
         let message = match status {
@@ -360,6 +362,11 @@ impl Desktop {
                             .child("Press a key to add it, or press Esc to cancel.")
                     }),
             )
+            .when(self.snapshot.as_ref().is_some_and(|s| !s.status.mouse_selected)
+                && self.overrides.iter().any(|(key,_)| key.starts_with("BTN_") || key == "wheel_change"), |body| {
+                    body.child(div().text_sm().text_color(rgb(MUTED))
+                        .child("Mouse access is off. To opt in, set automatic_mice = true in /etc/chatter/devices.toml and reapply device rules."))
+                })
             .child(
                 table().child(head(&columns)).child(
                     div()
@@ -370,7 +377,7 @@ impl Desktop {
                         .child(
                             div()
                                 .when(self.overrides.is_empty(), |body| {
-                                    body.child(empty("No custom thresholds."))
+                                    body.child(empty("No custom thresholds. Set a threshold to 0 ms to exclude a key."))
                                 })
                                 .children(self.overrides.iter().enumerate().map(
                                     |(index, (key, state))| {
@@ -402,12 +409,31 @@ impl Desktop {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("0 ms excludes the input."),
-                    )
+                    .child({
+                        let view = cx.weak_entity();
+                        neutral("special", "Special keys").small().disabled(disabled)
+                            .dropdown_menu(move |menu, _, _| {
+                                let mut menu = menu.scrollable(true).max_h(px(240.));
+                                for (label, key) in [
+                                    ("Mouse left", "BTN_LEFT"), ("Mouse right", "BTN_RIGHT"),
+                                    ("Mouse middle", "BTN_MIDDLE"), ("Mouse back", "BTN_SIDE"),
+                                    ("Mouse forward", "BTN_EXTRA"), ("Wheel reversal", "wheel_change"),
+                                    ("Escape", "KEY_ESC"), ("Pause", "KEY_PAUSE"),
+                                    ("Left Ctrl", "KEY_LEFTCTRL"), ("Right Ctrl", "KEY_RIGHTCTRL"),
+                                    ("Left Shift", "KEY_LEFTSHIFT"), ("Right Shift", "KEY_RIGHTSHIFT"),
+                                    ("Left Alt", "KEY_LEFTALT"), ("Right Alt", "KEY_RIGHTALT"),
+                                    ("Left Meta", "KEY_LEFTMETA"), ("Right Meta", "KEY_RIGHTMETA"),
+                                    ("Volume up", "KEY_VOLUMEUP"), ("Volume down", "KEY_VOLUMEDOWN"),
+                                    ("Mute", "KEY_MUTE"), ("Print Screen", "KEY_SYSRQ"),
+                                ] {
+                                    let view = view.clone();
+                                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_,window,cx| {
+                                        let _ = view.update(cx, |view,cx| view.add_override(key.into(),window,cx));
+                                    }));
+                                }
+                                menu
+                            })
+                    })
                     .child(
                         div()
                             .flex()
@@ -552,7 +578,27 @@ impl Desktop {
                                         cx.notify();
                                     })),
                             )
-                            .child(div().child("Bypass Executables"))
+                            .child({
+                                let view = cx.weak_entity();
+                                div().flex().items_center().justify_between().child("Bypass Executables")
+                                    .child(neutral("pick-program", "Add running program").small().disabled(disabled)
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let mut menu = menu.scrollable(true).max_h(px(260.));
+                                        for name in crate::bypass::running_programs() {
+                                            let view = view.clone();
+                                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_,window,cx| {
+                                                let _ = view.update(cx, |view,cx| {
+                                                    let programs = view.bypass_programs.read(cx).value();
+                                                    if !programs.lines().any(|line| line.trim() == name) {
+                                                        let updated = format!("{}\n{}", programs.trim_end(), name);
+                                                        crate::set_value(&view.bypass_programs, updated.trim_start().to_owned(), window,cx);
+                                                    }
+                                                });
+                                            }));
+                                        }
+                                        menu
+                                    }))
+                            })
                             .child(Input::new(&self.bypass_programs).disabled(disabled))
                             .child(
                                 Checkbox::new("bypass-focus")
@@ -570,6 +616,17 @@ impl Desktop {
                     .child(
                         div().flex().flex_col().gap_1()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Desktop"))
+                            .child(Checkbox::new("launch-login").label("Launch at Login (applies immediately)")
+                                .checked(self.login == Some(true)).disabled(self.login.is_none())
+                                .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                    if let Some(path) = crate::autostart::path() {
+                                        view.feedback = Some(match crate::autostart::set(&path, *checked) {
+                                            Ok(()) => {view.login = Some(*checked); Ok("Login preference updated.")},
+                                            Err(err) => Err(err.to_string()),
+                                        });
+                                        cx.notify();
+                                    }
+                                })))
                             .children([
                                 ("resume-at-login", "Start Forwarding When the App Starts",
                                     draft.is_some_and(|draft| draft.resume_at_login),

@@ -40,7 +40,7 @@ enum Command {
         #[command(subcommand)]
         command: access::Command,
     },
-    /// Run the watchdog-supervised daemon for explicitly enrolled devices.
+    /// Run the watchdog-supervised daemon for automatic or explicitly selected devices.
     Serve {
         #[arg(long, default_value = SOCKET_PATH)]
         socket: PathBuf,
@@ -123,11 +123,12 @@ fn run(command: Command) -> io::Result<()> {
                 name,
                 identity,
                 kind,
+                automatic,
             } in Device::list()?
             {
                 println!("{}  {name:?}", path.display());
                 println!(
-                    "  vendor={:04x} product={:04x} phys={:?} uniq={:?} kind={:?}",
+                    "  vendor={:04x} product={:04x} phys={:?} uniq={:?} kind={:?} eligible={automatic}",
                     identity.vendor, identity.product, identity.phys, identity.uniq, kind
                 );
             }

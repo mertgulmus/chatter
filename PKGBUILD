@@ -1,10 +1,10 @@
 pkgname=chatter-daemon
 pkgver=0.1.0
-pkgrel=4
+pkgrel=6
 pkgdesc='Keyboard and mouse chatter filtering service and desktop controls'
 arch=('x86_64')
 license=('MIT')
-depends=('acl' 'fontconfig' 'glibc' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'systemd' 'systemd-libs' 'vulkan-icd-loader' 'wayland')
+depends=('kmod' 'acl' 'fontconfig' 'glibc' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'systemd' 'systemd-libs' 'vulkan-icd-loader' 'wayland')
 makedepends=('cargo' 'pkgconf')
 optdepends=('pipewire-audio: optional chatter sound playback')
 backup=('etc/chatter/devices.toml')

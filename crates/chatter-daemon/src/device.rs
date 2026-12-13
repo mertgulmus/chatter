@@ -28,6 +28,7 @@ pub struct Device {
     pub name: String,
     pub identity: Identity,
     pub kind: Option<Kind>,
+    pub automatic: bool,
 }
 
 impl Device {
@@ -88,7 +89,13 @@ impl Device {
             bit_set(&relative, RelativeAxisCode::REL_X.0),
             bit_set(&relative, RelativeAxisCode::REL_Y.0),
         );
+        let automatic = match kind {
+            Some(Kind::Keyboard) => typing_keyboard(&keys) && !primary_usb_mouse(&path),
+            Some(Kind::Mouse) => true,
+            None => false,
+        } && crate::systemd::on_local_seat(&path);
         Ok(Some(Self {
+            automatic,
             path: node,
             kind,
             name,
@@ -132,6 +139,47 @@ fn bit_set(mask: &str, code: u16) -> bool {
         .nth((code / usize::BITS) as usize)
         .and_then(|word| usize::from_str_radix(word, 16).ok())
         .is_some_and(|word| word & (1 << (code % usize::BITS)) != 0)
+}
+
+fn typing_keyboard(keys: &str) -> bool {
+    [
+        KeyCode::KEY_A,
+        KeyCode::KEY_Z,
+        KeyCode::KEY_SPACE,
+        KeyCode::KEY_ENTER,
+        KeyCode::KEY_LEFTCTRL,
+        KeyCode::KEY_LEFTALT,
+        KeyCode::KEY_ESC,
+    ]
+    .iter()
+    .all(|key| bit_set(keys, key.0))
+}
+
+// Gaming mice may expose full keyboard maps for macros. Check the first
+// interface on the same USB device, never an upstream hub or another port.
+fn primary_usb_mouse(event: &Path) -> bool {
+    let Ok(path) = fs::canonicalize(event) else {
+        return true;
+    };
+    for parent in path.ancestors() {
+        let Some((device, interface)) = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|name| name.split_once(':'))
+        else {
+            continue;
+        };
+        let Some((config, _)) = interface.split_once('.') else {
+            continue;
+        };
+        if !parent.join("bInterfaceProtocol").exists() {
+            continue;
+        }
+        let primary = parent.with_file_name(format!("{device}:{config}.0"));
+        return fs::read_to_string(primary.join("bInterfaceProtocol"))
+            .is_ok_and(|value| value.trim() == "02");
+    }
+    false
 }
 
 fn classify(has_keys: bool, left_button: bool, rel_x: bool, rel_y: bool) -> Option<Kind> {
@@ -232,6 +280,22 @@ mod tests {
         assert!(bit_set(&mask, KeyCode::KEY_A.0));
         assert!(bit_set(&mask, usize::BITS as u16));
         assert!(!bit_set(&mask, KeyCode::KEY_B.0));
+    }
+
+    #[test]
+    fn typing_profile_excludes_power_consumer_and_mouse_companions() {
+        assert!(!typing_keyboard("0 0 0 1000000000000000 0"));
+        assert!(typing_keyboard("fffffffffffffffe"));
+        let temp = tempfile::tempdir().unwrap();
+        let primary = temp.path().join("1-2:1.0");
+        let companion = temp.path().join("1-2:1.2");
+        fs::create_dir(&primary).unwrap();
+        fs::create_dir_all(companion.join("input/event1")).unwrap();
+        fs::write(companion.join("bInterfaceProtocol"), "01").unwrap();
+        fs::write(primary.join("bInterfaceProtocol"), "02").unwrap();
+        assert!(primary_usb_mouse(&companion.join("input/event1")));
+        fs::write(primary.join("bInterfaceProtocol"), "01").unwrap();
+        assert!(!primary_usb_mouse(&companion.join("input/event1")));
     }
 
     #[test]

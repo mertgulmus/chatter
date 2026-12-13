@@ -92,6 +92,10 @@ pub fn decode_request(bytes: &[u8]) -> io::Result<Request> {
 pub struct Status {
     pub armed: bool,
     pub enrolled: usize,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub mouse_selected: bool,
     pub forwarding: usize,
     pub filter_enabled: bool,
     pub release_reason: Option<String>,

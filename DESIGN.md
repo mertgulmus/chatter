@@ -7,11 +7,19 @@ tray, KWin integration, and application matching. It has no device access.
 ## Device access
 
 The packaged service runs as a dedicated `chatter` account. The installed
-udev rules grant that account access to uinput and explicitly enrolled physical
-nodes. Enrollment matches each interface by vendor, product, phys and uniq.
-Each interface is enrolled separately, including keyboard interfaces exposed
-by mice. The udev helper applies a named ACL using the same selectors that the
-daemon uses. Access is read-only for enrolled evdev nodes and read-write for
+udev rules grant that account access to uinput and selected physical nodes.
+The default policy selects seat0 typing keyboards with letters, space, Enter
+and the emergency chord. USB devices with a primary mouse protocol are
+excluded from keyboard discovery to avoid grabbing their macro interfaces.
+Unusual composite receivers can require a manual selector. Relative mice
+require separate opt-in. The helper and daemon share the selection policy.
+
+Missing automatic flags default to false for compatibility with existing
+configurations. Manual selectors match vendor, product, phys, uniq and
+optionally name. Each type uses either automatic or explicit selection.
+While armed, discovery reuses free slots without renumbering other relays.
+The daemon rechecks identity after opening the device and before grabbing.
+Access is read-only for enrolled evdev nodes and read-write for
 uinput. Unenrolling a node and reapplying the rules removes its ACL. The
 desktop account receives no new device grants. Devices under
 `/sys/devices/virtual` and the daemon's own uinput devices are excluded.
@@ -81,7 +89,10 @@ restarted daemon starts released.
 ## Keyboard shortcuts and desktop lifecycle
 
 The daemon matches shortcut chords against physical key state from enrolled
-nodes, before chatter filtering. A repeat cannot reactivate a chord. Removing
+nodes, before chatter filtering. Non-hold actions use independent
+timing per device and action, including while filtering is bypassed. Their
+bounce presses are consumed. Emergency release is checked first in the relay.
+A repeat cannot reactivate a chord. Removing
 a device clears its held keys. Toggle, enable and disable commit through the
 same atomic settings writer as the agent. The settings editor includes its
 last saved settings in the apply request, so a shortcut cannot race the

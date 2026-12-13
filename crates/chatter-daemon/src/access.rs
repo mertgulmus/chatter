@@ -135,6 +135,9 @@ fn event_selection(name: &str) -> io::Result<Option<Vec<PathBuf>>> {
     let Some(enrollment) = missing_is_none(Enrollment::load(Path::new(ENROLLMENT_PATH)))? else {
         return Ok(None);
     };
+    if enrollment.automatic(&device) {
+        return Ok(Some(Vec::new()));
+    }
     let Some(selector) = enrollment
         .devices
         .iter()

@@ -1,4 +1,5 @@
 mod agent;
+mod autostart;
 mod bypass;
 mod sound;
 mod view;
@@ -96,6 +97,7 @@ struct Desktop {
     shortcut_fields: Vec<(Shortcut, Entity<InputState>)>,
     overrides: Vec<(String, Entity<InputState>)>,
     capturing: bool,
+    login: Option<bool>,
     warnings: Vec<String>,
     tab: Tab,
     log_scroll: ScrollHandle,
@@ -133,6 +135,7 @@ impl Desktop {
                 .collect(),
             overrides: Vec::new(),
             capturing: false,
+            login: autostart::path().and_then(|path| autostart::enabled(&path).ok()),
             warnings: Vec::new(),
             tab: Tab::Log,
             log_scroll: ScrollHandle::new(),
@@ -306,39 +309,44 @@ impl Desktop {
         cx.notify();
     }
 
+    fn collect_draft(&self, cx: &App) -> io::Result<SettingsFile> {
+        let mut draft = self
+            .draft
+            .clone()
+            .ok_or_else(|| io::Error::other("Settings unavailable"))?;
+        draft.global_threshold_ms = value_ms(&self.global, "Default keyboard threshold", cx)?;
+        draft.minimum_chatter_ms = value_ms(&self.minimum, "Minimum chatter time", cx)?;
+        draft.bypass_programs = self
+            .bypass_programs
+            .read(cx)
+            .value()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        draft.thresholds_ms = self
+            .overrides
+            .iter()
+            .map(|(name, input)| Ok((name.clone(), value_ms(input, name, cx)?)))
+            .collect::<io::Result<_>>()?;
+        draft.shortcuts = self
+            .shortcut_fields
+            .iter()
+            .filter_map(|(action, field)| {
+                let value = field.read(cx).value().trim().to_owned();
+                (!value.is_empty()).then_some((*action, value))
+            })
+            .collect();
+        draft.filter_settings()?;
+        Ok(draft)
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(base), Some(mut draft)) = (self.base.clone(), self.draft.clone()) else {
+        let Some(base) = self.base.clone() else {
             return;
         };
-        let collect = || -> io::Result<_> {
-            draft.global_threshold_ms = value_ms(&self.global, "Default keyboard threshold", cx)?;
-            draft.minimum_chatter_ms = value_ms(&self.minimum, "Minimum chatter time", cx)?;
-            draft.bypass_programs = self
-                .bypass_programs
-                .read(cx)
-                .value()
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect();
-            draft.thresholds_ms = self
-                .overrides
-                .iter()
-                .map(|(name, input)| Ok((name.clone(), value_ms(input, name, cx)?)))
-                .collect::<io::Result<_>>()?;
-            draft.shortcuts = self
-                .shortcut_fields
-                .iter()
-                .filter_map(|(action, field)| {
-                    let value = field.read(cx).value().trim().to_owned();
-                    (!value.is_empty()).then_some((*action, value))
-                })
-                .collect();
-            draft.filter_settings()?;
-            Ok(draft)
-        };
-        match collect() {
+        match self.collect_draft(cx) {
             Ok(draft) => self.run(Operation::Save { base, draft }, window, cx),
             Err(error) => {
                 self.feedback = Some(Err(error.to_string()));
@@ -368,22 +376,24 @@ impl Desktop {
                 Err(_) => return,
             };
             let Some(path) = path else { return };
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        read_config(&path).map(|text| SettingsFile::import_windows(&text))
-                    })
-                    .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { read_config(&path) })
+                .await;
             let _ = cx.update(|window, cx| {
                 this.update(cx, |view, cx| {
-                    view.feedback = Some(match result {
-                        Ok((draft, warnings)) => {
-                            view.set_draft(draft, window, cx);
-                            view.warnings = warnings;
-                            Ok("Import loaded. Save settings to apply it.")
-                        }
-                        Err(error) => Err(error.to_string()),
-                    });
+                    view.feedback = Some(
+                        match result
+                            .and_then(|text| Ok(view.collect_draft(cx)?.overlay_windows(&text)))
+                        {
+                            Ok((draft, warnings)) => {
+                                view.set_draft(draft, window, cx);
+                                view.warnings = warnings;
+                                Ok("Import loaded. Save settings to apply it.")
+                            }
+                            Err(error) => Err(error.to_string()),
+                        },
+                    );
                     cx.notify();
                 })
             });

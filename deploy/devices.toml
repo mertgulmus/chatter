@@ -1,4 +1,10 @@
-# Enroll each physical interface separately using the identity from chatter-daemon list.
+# Select physical typing keyboards, including ones connected later.
+automatic_keyboards = true
+# Opt in here for all relative mice, or add just one mouse below.
+automatic_mice = false
+
+# For a specific keyboard instead, set automatic_keyboards = false.
+# Copy its identity from chatter-daemon list.
 #
 # [[devices]]
 # kind = "keyboard"

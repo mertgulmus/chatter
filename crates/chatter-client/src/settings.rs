@@ -119,7 +119,10 @@ impl SettingsFile {
     }
 
     pub fn import_windows(text: &str) -> (Self, Vec<String>) {
-        let mut settings = Self::default();
+        Self::default().overlay_windows(text)
+    }
+
+    pub fn overlay_windows(mut self, text: &str) -> (Self, Vec<String>) {
         let mut diagnostics = Vec::new();
         for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = line.trim();
@@ -134,11 +137,11 @@ impl SettingsFile {
                 continue;
             };
             let name = name.trim().to_ascii_lowercase();
-            if let Err(message) = settings.apply_windows(&name, value.trim()) {
+            if let Err(message) = self.apply_windows(&name, value.trim()) {
                 diagnostics.push(format!("line {} ({name}): {message}", index + 1));
             }
         }
-        (settings, diagnostics)
+        (self, diagnostics)
     }
 
     fn import_shortcut(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
@@ -193,7 +196,6 @@ impl SettingsFile {
             "other_key_resets_timeout" => self.other_key_resets_timeout = boolean(value)?,
             "hide_in_system_tray" => {
                 self.start_hidden = boolean(value)?;
-                self.close_to_tray = self.start_hidden;
             }
             "disable_tray_icon" => self.hide_tray_icon = boolean(value)?,
             "auto_disable_on_fullscreen" => self.bypass_fullscreen = boolean(value)?,
@@ -358,6 +360,22 @@ mod tests {
             millis(30)
         );
         assert_eq!(settings.overrides[&Input::VerticalWheel], millis(45));
+    }
+
+    #[test]
+    fn import_preserves_local_preferences_and_unmapped_entries() {
+        let base = SettingsFile::from_toml(
+            "resume_at_login = false\nplay_chatter_sound = true\nbypass_programs = ['game']",
+        )
+        .unwrap();
+        let (draft, warnings) = base.overlay_windows(
+            "key.H: 85\nhide_in_system_tray: false\nauto_disable_programs: game.exe",
+        );
+        assert!(!draft.resume_at_login);
+        assert!(draft.close_to_tray && draft.play_chatter_sound);
+        assert_eq!(draft.bypass_programs, ["game"]);
+        assert_eq!(draft.thresholds_ms["KEY_H"], 85);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

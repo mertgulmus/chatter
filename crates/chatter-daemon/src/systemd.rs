@@ -6,6 +6,13 @@ use std::{
 
 #[link(name = "systemd")]
 extern "C" {
+    fn sd_device_new_from_syspath(device: *mut *mut libc::c_void, path: *const c_char) -> c_int;
+    fn sd_device_get_property_value(
+        device: *mut libc::c_void,
+        key: *const c_char,
+        value: *mut *const c_char,
+    ) -> c_int;
+    fn sd_device_unref(device: *mut libc::c_void) -> *mut libc::c_void;
     fn sd_seat_get_active(
         seat: *const c_char,
         session: *mut *mut c_char,
@@ -19,6 +26,31 @@ extern "C" {
 pub struct Session {
     pub uid: libc::uid_t,
     id: Vec<u8>,
+}
+
+// Match the seat used for IPC authorization. During a udev RUN action
+// the current event properties can precede the database update.
+pub fn on_local_seat(path: &std::path::Path) -> bool {
+    if std::env::var_os("DEVNAME").is_some() && std::env::var_os("ACTION").is_some() {
+        return std::env::var_os("ID_SEAT").is_none_or(|seat| seat == "seat0");
+    }
+    let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut device = ptr::null_mut();
+    let mut seat = ptr::null();
+    // SAFETY: both strings are NUL terminated. The property is borrowed
+    // from the device and compared before its sole reference is released.
+    unsafe {
+        if sd_device_new_from_syspath(&mut device, path.as_ptr()) < 0 {
+            return false;
+        }
+        let result = sd_device_get_property_value(device, c"ID_SEAT".as_ptr(), &mut seat);
+        let local = result == -libc::ENOENT
+            || (result >= 0 && !seat.is_null() && CStr::from_ptr(seat) == c"seat0");
+        sd_device_unref(device);
+        local
+    }
 }
 
 pub fn active_session() -> Option<Session> {

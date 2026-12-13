@@ -14,7 +14,7 @@ use chatter_client::{
 use chatter_filter::{Button, Decision, Input};
 use evdev::KeyCode;
 
-const MAX_RECENT: usize = 64;
+const MAX_RECENT: usize = 500;
 const MAX_CSV_ROWS: usize = 5_000;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const CSV_HEADER: &str = "unix_ms,elapsed_us,input";

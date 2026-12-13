@@ -26,7 +26,7 @@ use signal_hook::{
 use crate::{
     device::Device,
     diagnostics::{write_atomic, History},
-    enrollment::Enrollment,
+    enrollment::{Enrollment, MAX_NODES},
     frame::InputPolicy,
     ipc::Server,
     probe::{boot_time, disconnected},
@@ -51,6 +51,9 @@ enum Node {
 struct State {
     enrollment: Enrollment,
     nodes: Vec<Option<Node>>,
+    // Fixed selector slots come first. Automatic slots keep stable shortcut
+    // state across unrelated hotplug events and are reused after disconnect.
+    automatic_paths: Vec<PathBuf>,
     settings_path: PathBuf,
     settings_file: SettingsFile,
     filter: Settings,
@@ -70,12 +73,16 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
     let enrollment = Enrollment::load(enrollment)?;
     let settings_file = match read_config(&settings) {
         Ok(text) => SettingsFile::from_toml(&text)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => SettingsFile::default(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut defaults = SettingsFile::default();
+            defaults.enabled = enrollment.automatic_keyboards;
+            defaults
+        }
         Err(error) => return Err(error),
     };
     let filter = settings_file.filter_settings()?;
     let mut shortcuts = Shortcuts::default();
-    shortcuts.bindings = shortcuts::compile(&settings_file.shortcuts)?;
+    shortcuts.configure(shortcuts::compile(&settings_file.shortcuts)?, &filter);
     let state_directory = settings
         .parent()
         .ok_or_else(|| invalid("settings need a parent directory"))?
@@ -86,6 +93,7 @@ pub fn run(socket: &Path, enrollment: &Path, settings: PathBuf) -> io::Result<()
     }
     let mut server = Server::bind(socket)?;
     let mut state = State {
+        automatic_paths: Vec::new(),
         nodes: (0..enrollment.devices.len()).map(|_| None).collect(),
         enrollment,
         settings_path: settings,
@@ -230,15 +238,16 @@ impl State {
         self.release_reason = reason;
         self.awaiting_permissions = false;
         self.shortcuts.clear_devices();
-        for node in &mut self.nodes {
-            *node = None;
-        }
+        self.nodes.truncate(self.enrollment.devices.len());
+        self.automatic_paths.clear();
+        self.nodes.fill_with(|| None);
     }
 
     fn discover(&mut self) -> io::Result<()> {
         self.next_discovery = Instant::now() + DISCOVERY_INTERVAL;
         let devices = Device::list()?;
         self.awaiting_permissions = false;
+        self.discover_automatic(&devices);
         for (node, selector) in self.nodes.iter_mut().zip(&self.enrollment.devices) {
             if node.is_some() {
                 continue;
@@ -262,6 +271,55 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn discover_automatic(&mut self, devices: &[Device]) {
+        let fixed = self.enrollment.devices.len();
+        let automatic = &mut self.nodes[fixed..];
+        for (slot, path) in self.automatic_paths.iter().enumerate() {
+            if automatic[slot].is_some()
+                && !devices
+                    .iter()
+                    .any(|d| d.path == *path && self.enrollment.automatic(d))
+            {
+                automatic[slot] = None;
+                self.shortcuts.disconnect(fixed + slot);
+            }
+        }
+        for device in devices.iter().filter(|d| self.enrollment.automatic(d)) {
+            if self
+                .automatic_paths
+                .iter()
+                .enumerate()
+                .any(|(slot, path)| *path == device.path && self.nodes[fixed + slot].is_some())
+            {
+                continue;
+            }
+            let slot = self.nodes[fixed..]
+                .iter()
+                .position(Option::is_none)
+                .unwrap_or(self.automatic_paths.len());
+            if fixed + slot >= MAX_NODES {
+                break;
+            }
+            match PendingRelay::new(device, device.kind.expect("automatic device kind")) {
+                Ok(pending) => {
+                    let node = Some(Node::Pending(Box::new(pending)));
+                    if slot == self.automatic_paths.len() {
+                        self.automatic_paths.push(device.path.clone());
+                        self.nodes.push(node);
+                    } else {
+                        self.automatic_paths[slot] = device.path.clone();
+                        self.nodes[fixed + slot] = node;
+                    }
+                }
+                Err(error) if disconnected(&error) => {}
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    self.awaiting_permissions = true;
+                }
+                Err(error) => eprintln!("Skipping {}: {error}", device.path.display()),
+            }
+        }
     }
 
     fn wait_for_input(&self) -> io::Result<()> {
@@ -350,6 +408,12 @@ impl State {
             match result {
                 Ok(node) => self.nodes[i] = Some(node),
                 Err(error) if disconnected(&error) => self.shortcuts.disconnect(i),
+                Err(error)
+                    if i >= self.enrollment.devices.len()
+                        && error.raw_os_error() == Some(libc::EBUSY) =>
+                {
+                    self.shortcuts.disconnect(i)
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -360,7 +424,18 @@ impl State {
         match request {
             Request::Status => Ok(serde_json::to_value(Status {
                 armed: self.armed,
-                enrolled: self.nodes.len(),
+                automatic: self.enrollment.automatic_keyboards || self.enrollment.automatic_mice,
+                mouse_selected: self.enrollment.automatic_mice
+                    || self
+                        .enrollment
+                        .devices
+                        .iter()
+                        .any(|d| d.kind == crate::device::Kind::Mouse),
+                enrolled: self.enrollment.devices.len()
+                    + self.nodes[self.enrollment.devices.len()..]
+                        .iter()
+                        .flatten()
+                        .count(),
                 forwarding: self
                     .nodes
                     .iter()
@@ -414,7 +489,7 @@ impl State {
                 }
                 self.settings_file = settings;
                 self.filter = filter;
-                self.shortcuts.bindings = bindings;
+                self.shortcuts.configure(bindings, &self.filter);
                 self.refresh_filter();
                 Ok(Value::Null)
             }
@@ -433,7 +508,7 @@ impl State {
                 if self.armed
                     || !self.settings_file.resume_at_login
                     || !supervised
-                    || self.nodes.is_empty()
+                    || !self.enrollment.has_targets()
                     || !allows_startup(self.release_reason) =>
             {
                 Ok(Value::Null)
@@ -445,7 +520,7 @@ impl State {
                 if self.sleeping {
                     return Err(io::Error::other("the system is preparing to sleep"));
                 }
-                if self.nodes.is_empty() {
+                if !self.enrollment.has_targets() {
                     return Err(invalid("no devices are enrolled"));
                 }
                 self.arm();

@@ -130,6 +130,13 @@ impl Filter {
         self.settings = settings;
     }
 
+    pub fn monitored(&self, input: Input) -> bool {
+        self.settings.enabled
+            && (self.settings.overrides.contains_key(&input)
+                || (matches!(input, Input::Button(Button::Key(_)))
+                    && !self.settings.global_threshold.is_zero()))
+    }
+
     pub fn process(&mut self, event: Event, at: Duration) -> Decision {
         self.process_with_block(event, at, false)
     }

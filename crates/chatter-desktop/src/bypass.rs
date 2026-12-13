@@ -129,6 +129,32 @@ fn match_reason(
     })
 }
 
+pub fn running_programs() -> Vec<String> {
+    let mut names = Vec::new();
+    if let (Ok(entries), Ok(me)) = (fs::read_dir("/proc"), fs::metadata("/proc/self")) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(path) = executable(&entry.path(), me.uid()) {
+                if let Some(name) = path.file_name().and_then(OsStr::to_str) {
+                    if !name.contains(['\n', '\r']) && !name.ends_with(" (deleted)") {
+                        names.push(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn executable(process: &Path, uid: u32) -> Option<PathBuf> {
     if process.metadata().ok()?.uid() != uid {
         return None;

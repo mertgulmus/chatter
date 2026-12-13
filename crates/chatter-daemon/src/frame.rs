@@ -48,7 +48,9 @@ impl Frame {
         let drop_scroll = scroll.is_some_and(|direction| {
             let block = apply_control(filter, control(None));
             let decision = filter.process_with_block(Event::VerticalScroll(direction), at, block);
-            observe(Input::VerticalWheel, decision);
+            if filter.monitored(Input::VerticalWheel) {
+                observe(Input::VerticalWheel, decision);
+            }
             decision != Decision::Forward
         });
         let mut scans = Vec::new();
@@ -123,7 +125,7 @@ fn filter_key(
         Button::Key(event.code())
     };
     let decision = filter.process_with_block(Event::Button(button, action), at, block);
-    if action == Action::Press {
+    if action == Action::Press && filter.monitored(Input::Button(button)) {
         observe(Input::Button(button), decision);
     }
     decision
@@ -218,6 +220,31 @@ mod tests {
             ]
         );
         assert_eq!(run(&mut frame, &mut filter, 40, &reversed).len(), 4);
+    }
+
+    #[test]
+    fn stats_skip_bypass_and_unmonitored_inputs() {
+        let mut frame = Frame::default();
+        let mut filter = Filter::new(settings());
+        let mut observed = Vec::new();
+        for enabled in [false, true] {
+            for event in [key(1), key(0), rel(RelativeAxisCode::REL_WHEEL, 1)] {
+                frame.push(event).unwrap();
+                frame.filter_into(
+                    &mut filter,
+                    Duration::ZERO,
+                    &mut Vec::new(),
+                    |_| {
+                        Some(InputPolicy {
+                            filtering: enabled,
+                            block: false,
+                        })
+                    },
+                    |input, _| observed.push(input),
+                );
+            }
+        }
+        assert_eq!(observed, [Input::Button(Button::Key(KeyCode::KEY_A.0))]);
     }
 
     #[test]
